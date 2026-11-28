@@ -50,7 +50,7 @@ export function Dropdown({ open, onClose, button, children, align = 'right' }: {
   return (
     <div ref={ref} className="relative">
       {button}
-      {open && <div className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl`}>{children}</div>}
+      {open && <div className={`absolute ${align === "right" ? "right-0" : "left-0"} z-50 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl`}>{children}</div>}
     </div>
   );
 }

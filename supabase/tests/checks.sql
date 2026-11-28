@@ -1022,3 +1022,25 @@ begin
   reset role;
   raise notice 'OK: bajas';
 end $$;
+
+-- 0049: gastos
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        cat uuid; rec uuid; ex uuid; n int; ok boolean; m date := date_trunc('month', app.today_mx())::date;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  select id into cat from public.expense_categories where company_id = vin and name = 'Renta';
+  if cat is null then raise exception 'categorías iniciales'; end if;
+  insert into public.recurring_expenses (company_id, category_id, description, amount_cents, day) values (vin, cat, 'Renta local', 2500000, 1) returning id into rec;
+  n := public.generate_recurring(vin, m); n := n + public.generate_recurring(vin, m);
+  if n <> 1 then raise exception 'generó el fijo % veces', n; end if;
+  insert into public.expenses (company_id, month, category_id, description, amount_cents) values (vin, m, cat, 'Reparación', 50000) returning id into ex;
+  ok := false; begin update public.expenses set cancelled_at = now() where id = ex; exception when others then ok := true; end;
+  if not ok then raise exception 'canceló sin motivo'; end if;
+  update public.expenses set cancelled_at = now(), cancel_reason = 'Duplicado' where id = ex;
+  perform * from public.payroll_expense(vin, m);
+  reset role;
+  raise notice 'OK: gastos';
+end $$;

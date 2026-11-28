@@ -15,6 +15,7 @@ import Students from './Students';
 import FollowUp from './FollowUp';
 import Billing from './Billing';
 import Caja from './Caja';
+import Expenses from './Expenses';
 import Feedback from './Feedback';
 import Settings from './Settings';
 import ProfilePanel, { Avatar } from './ProfilePanel';
@@ -37,6 +38,7 @@ export const MODULES: Mod[] = [
   { key: 'asistencia', label: 'Asistencia (checador)', icon: 'clock', group: 'Personal', visible: a => a.can('payroll_hours') },
   { key: 'nomina', label: 'Nómina', icon: 'receipt', group: 'Personal', visible: ALWAYS },   // cada quien ve al menos su propia nómina
   { key: 'efectivo', label: 'Calculadora de efectivo', icon: 'cash', group: 'Personal', visible: a => a.can('cash') },
+  { key: 'gastos', label: 'Gastos y utilidad', icon: 'bars', group: 'Reportes', visible: a => ['view', 'edit', 'configure'].some(x => a.can('expenses', x)) },
   { key: 'reportes', label: 'Reportes', icon: 'bars', group: 'Reportes', visible: a => a.can('reports_financial') || a.can('reports_shared') },
   // Configuración: van escondidas en el engrane de arriba
   { key: 'empresas', label: 'Empresas y sucursales', icon: 'building', group: 'Configuración', admin: true, visible: a => a.can('companies') },
@@ -71,8 +73,8 @@ export default function Shell() {
 
   return (
     <div className="flex min-h-screen">
-      {open && <div className="fixed inset-0 z-20 bg-black/40 md:hidden" onClick={() => setOpen(false)} />}
-      <aside className={`fixed inset-y-0 left-0 z-30 flex ${compact ? 'w-[4.5rem]' : 'w-64'} transform flex-col bg-gradient-to-b from-[#1e1b2e] via-[#241f3a] to-[#1a1726] transition md:sticky md:top-0 md:h-screen md:shrink-0 md:translate-x-0 ${open ? '' : '-translate-x-full'}`}>
+      {open && <div className="fixed inset-0 z-[45] bg-black/40 md:hidden" onClick={() => setOpen(false)} />}
+      <aside className={`fixed inset-y-0 left-0 z-50 flex ${compact ? 'w-[4.5rem]' : 'w-64'} transform flex-col bg-gradient-to-b from-[#1e1b2e] via-[#241f3a] to-[#1a1726] transition md:sticky md:top-0 md:h-screen md:shrink-0 md:translate-x-0 ${open ? '' : '-translate-x-full'}`}>
         <div className={`flex items-center gap-2 px-4 pb-3 pt-5 ${compact ? 'justify-center px-2' : ''}`}>
           <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-brand text-lg font-bold text-white shadow-lg shadow-brand/30">E</div>
           {!compact && <div className="min-w-0"><div className="font-semibold leading-tight text-white">ESGILA</div><div className="text-[11px] text-white/50">Administración</div></div>}
@@ -94,7 +96,7 @@ export default function Shell() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-black/5 bg-[rgb(var(--bg)/0.85)] px-4 py-2.5 backdrop-blur dark:border-white/5 md:px-6">
+        <header className="sticky top-0 z-40 flex items-center gap-2 border-b border-black/5 bg-[rgb(var(--bg)/0.85)] px-4 py-2.5 backdrop-blur dark:border-white/5 md:px-6">
           <button className="rounded-lg p-2 hover:bg-slate-100 md:hidden" onClick={() => setOpen(!open)} aria-label="Menú"><Icon name="menu" className="h-5 w-5" /></button>
           <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 py-1 shadow-sm">
             <Icon name="building" className="h-4 w-4 text-slate-400" />
@@ -123,7 +125,7 @@ export default function Shell() {
             {current && <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand/10 text-brand"><Icon name={current.icon} className="h-5 w-5" /></span>}
             <h2 className="text-2xl font-semibold tracking-tight">{current?.label}</h2>
           </div>
-          {current?.key === 'empleados' ? <Employees /> : current?.key === 'empresas' ? <Companies /> : current?.key === 'asistencia' ? <Attendance /> : current?.key === 'nomina' ? <Payroll /> : current?.key === 'efectivo' ? <Cash /> : current?.key === 'calentamiento' ? <Warmup /> : current?.key === 'usuarios' ? <Users /> : current?.key === 'calendario' ? <CoachCalendar /> : current?.key === 'config' ? <Settings /> : current?.key === 'alumnas' ? <Students /> : current?.key === 'seguimiento' ? <FollowUp /> : current?.key === 'cobranza' ? <Billing /> : current?.key === 'caja' ? <Caja /> : current?.key === 'quejas' ? <Feedback /> : (
+          {current?.key === 'empleados' ? <Employees /> : current?.key === 'empresas' ? <Companies /> : current?.key === 'asistencia' ? <Attendance /> : current?.key === 'nomina' ? <Payroll /> : current?.key === 'efectivo' ? <Cash /> : current?.key === 'calentamiento' ? <Warmup /> : current?.key === 'usuarios' ? <Users /> : current?.key === 'calendario' ? <CoachCalendar /> : current?.key === 'config' ? <Settings /> : current?.key === 'alumnas' ? <Students /> : current?.key === 'seguimiento' ? <FollowUp /> : current?.key === 'cobranza' ? <Billing /> : current?.key === 'caja' ? <Caja /> : current?.key === 'gastos' ? <Expenses /> : current?.key === 'quejas' ? <Feedback /> : (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
               <Icon name={current?.icon ?? 'home'} className="mx-auto mb-2 h-8 w-8 text-slate-300" />Este módulo todavía está en construcción.
             </div>)}
