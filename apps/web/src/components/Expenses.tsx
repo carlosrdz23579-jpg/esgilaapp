@@ -203,7 +203,8 @@ function Summary({ co, month, cats }: { co: string; month: string; cats: Cat[] }
   const row = (l: string, v: number, strong = false, tone = '') => <p className={`flex justify-between py-1 ${strong ? 'border-t pt-2 font-semibold' : ''} ${tone}`}><span>{l}</span><span>{money(v)}</span></p>;
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Kpi label="Punto de equilibrio" value={breakeven ? `${Math.ceil(breakeven)} planes` : '—'} sub={breakeven ? (d.plans >= Math.ceil(breakeven) ? `sobran ${d.plans - Math.ceil(breakeven)} · tienes ${d.plans}` : `faltan ${Math.ceil(breakeven) - d.plans} · tienes ${d.plans}`) : 'sin planes cobrados'} tone={breakeven ? (d.plans >= Math.ceil(breakeven) ? 'green' : 'red') : undefined} />
         <Kpi label="Utilidad del mes" value={money(profit)} sub={`margen ${(margin * 100).toFixed(1)} %`} tone={profit >= 0 ? 'green' : 'red'} />
         <Kpi label="Ingresos por ventas" value={money(income)} sub={`planes ${money(d.planSales)} · otros ${money(d.otherSales)}`} />
         <Kpi label="Gastos + costos" value={money(admin + cost)} sub={`inversión aparte ${money(d.ex.inversion)}`} />
@@ -229,9 +230,14 @@ function Summary({ co, month, cats }: { co: string; month: string; cats: Cat[] }
             <p className="flex justify-between py-1"><span>Planes activos en el mes</span><b>{d.plans}</b></p>
             <p className="flex justify-between py-1"><span>Precio promedio cobrado por plan</span><b>{money(avgPlan)}</b></p>
             <p className="flex justify-between py-1"><span>Gasto administrativo por plan</span><b>{money(adminPerPlan)}</b></p>
-            <p className="flex justify-between py-1"><span>Punto de equilibrio (gastos + costos ÷ precio promedio)</span><b>{breakeven ? `${Math.ceil(breakeven)} planes` : '—'}</b></p>
-            {breakeven > 0 && <p className={`mt-1 rounded-lg p-2 text-xs ${d.plans >= breakeven ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
-              {d.plans >= breakeven ? `${d.plans - Math.ceil(breakeven)} planes por encima del punto de equilibrio.` : `Faltan ${Math.ceil(breakeven) - d.plans} planes para cubrir gastos y costos.`}</p>}
+            {breakeven > 0 ? (() => { const be = Math.ceil(breakeven); const diff = d.plans - be; return (
+              <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl bg-slate-50 p-2"><p className="text-xs text-slate-500">Punto de equilibrio</p><p className="text-2xl font-semibold">{be}</p><p className="text-[11px] text-slate-500">planes en {ml(month)}</p></div>
+                <div className="rounded-xl bg-slate-50 p-2"><p className="text-xs text-slate-500">Planes activos</p><p className="text-2xl font-semibold">{d.plans}</p><p className="text-[11px] text-slate-500">este mes</p></div>
+                <div className={`rounded-xl p-2 ${diff >= 0 ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}><p className="text-xs">{diff >= 0 ? 'Sobran' : 'Faltan'}</p>
+                  <p className="text-2xl font-semibold">{Math.abs(diff)}</p><p className="text-[11px]">planes</p></div>
+              </div>); })() : <p className="text-xs text-slate-400">Sin planes cobrados este mes para calcular el punto de equilibrio.</p>}
+            <p className="mt-1 text-[11px] text-slate-500">Punto de equilibrio = (gastos + costos) ÷ precio promedio del plan = {money(admin + cost)} ÷ {money(avgPlan)}</p>
           </div>
           <div className="rounded-2xl bg-white p-4 text-sm shadow-sm">
             <h4 className="mb-2 font-semibold">Gastos por categoría (sin nómina)</h4>
