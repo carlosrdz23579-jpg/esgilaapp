@@ -146,7 +146,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
           .in('employee_id', ids).is('annulled_at', null).lte('effective_from', period.end).order('effective_from', { ascending: false }).order('created_at', { ascending: false }),
         supabase.from('extra_earnings').select('id,employee_id,label,amount_cents,kind,start_date,end_date,status').in('employee_id', ids).eq('status', 'autorizado'),
         supabase.from('deductions').select('id,employee_id,label,amount_cents,kind,start_date,end_date,status').in('employee_id', ids).eq('status', 'autorizado'),
-        supabase.from('loans').select('id,employee_id,lender,principal_cents,interest_cents,installment_cents,start_date,status').in('employee_id', ids).eq('status', 'activo'),
+        supabase.from('loans').select('id,employee_id,lender,principal_cents,interest_cents,installment_cents,start_date,status,kind').in('employee_id', ids).eq('status', 'activo'),
         supabase.from('warmup_latest').select('employee_id,date,active').in('employee_id', ids).gte('date', period.start).lte('date', period.end),
       ]);
       const err = cc.error ?? xe.error ?? dd.error ?? ln.error ?? wu.error; if (err) throw err;
@@ -159,16 +159,16 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
       const isProj = (d: { date: string; scheduledMinutes: number }) => d.date > lastData && d.scheduledMinutes > 0;
       const projDays = period.end > lastData ? Math.round((Date.parse(period.end) - Date.parse(lastData)) / 864e5) : 0;
       const noWarm = new Set(((wu.data ?? []) as { employee_id: string; date: string; active: boolean }[]).filter(w => !w.active).map(w => `${w.employee_id}|${w.date}`));
-      type LoanRow = { id: string; employee_id: string; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string; status: Loan['status'] };
+      type LoanRow = { id: string; employee_id: string; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string; status: Loan['status']; kind: 'prestamo' | 'adelanto' };
       const loanRows = (ln.data as LoanRow[]) ?? [];
       const loanIds = loanRows.map(l => l.id);
       const [lp, ls] = loanIds.length ? await Promise.all([
         supabase.from('loan_payments').select('loan_id,amount_cents').in('loan_id', loanIds),
-        supabase.from('loan_skips').select('loan_id,skip_date,status').in('loan_id', loanIds),
+        supabase.from('loan_skips').select('loan_id,skip_date,status,amount_cents').in('loan_id', loanIds),
       ]) : [{ data: [], error: null }, { data: [], error: null }];
       if (lp.error || ls.error) throw (lp.error ?? ls.error)!;
       const paid = (id: string) => ((lp.data ?? []) as { loan_id: string; amount_cents: number }[]).filter(p => p.loan_id === id).reduce((n, p) => n + BigInt(p.amount_cents), 0n);
-      const skips: LoanSkip[] = ((ls.data ?? []) as { loan_id: string; skip_date: string; status: LoanSkip['status'] }[]).map(s => ({ loanId: s.loan_id, date: s.skip_date, status: s.status }));
+      const skips: LoanSkip[] = ((ls.data ?? []) as { loan_id: string; skip_date: string; status: LoanSkip['status']; amount_cents: number | null }[]).map(s => ({ loanId: s.loan_id, date: s.skip_date, status: s.status, amountCents: s.amount_cents ? BigInt(s.amount_cents) : null }));
       const pending = att.reduce((n, a) => n + (a.hasSchedule ? a.days.filter(d => !isProj(d)).reduce((m, d) => m + d.pending.length, 0) : 0), 0);
       const noSched = att.filter(a => !a.hasSchedule).map(a => a.emp.full_name);
       if ((pending || noSched.length || projDays) && !window.confirm(`Antes de calcular:\n${projDays ? `• El checador llega hasta el ${fdate(lastData)}: los ${projDays} día(s) siguientes se pagan según su horario (Proyectado). Recalcula cuando subas el reporte.\n` : ''}${pending ? `• ${pending} excepción(es) de asistencia sin revisar\n` : ''}${noSched.length ? `• Sin horario base: ${noSched.join(', ')}\n` : ''}\nLo pendiente se calcula como está (faltas sin justificar, extras sin pagar). ¿Calcular de todos modos?`)) { setBusy(false); return; }
@@ -193,7 +193,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
           extras: (xe.data as Adj[]).filter(x => x.employee_id === emp.id).map(toDed),
           deductions: (dd.data as Adj[]).filter(x => x.employee_id === emp.id).map(toDed),
           loanLines: loanLinesForPeriod(loanRows.filter(l => l.employee_id === emp.id).map(l => ({
-            id: l.id, label: l.lender === 'director' ? 'Préstamo personal del director' : 'Préstamo de la empresa', lender: l.lender,
+            id: l.id, label: l.kind === 'adelanto' ? `Adelanto de nómina (${l.start_date})` : l.lender === 'director' ? 'Préstamo personal del director' : 'Préstamo de la empresa', lender: l.lender, kind: l.kind,
             totalCents: BigInt(l.principal_cents) + BigInt(l.interest_cents), paidCents: paid(l.id), installmentCents: BigInt(l.installment_cents),
             startDate: l.start_date, status: l.status })), skips, { start: period.start, end: period.end }),
         });
@@ -374,7 +374,7 @@ function LineDetail({ line, employeeView }: { line: Line; employeeView?: boolean
           {(d.manual ?? []).map((m, i) => <tr key={'m' + i} className="border-t"><td className="py-1.5">{BigInt(m.amount) > 0n ? '+' : '−'} {m.label} <span className="text-xs text-slate-400">(a mano)</span></td><td className="py-1.5 text-right">{formatMXN(m.amount)}</td></tr>)}
           {other > 0n && d.deductions.map((x, i) => <tr key={'d' + i} className="border-t"><td className="py-1.5">− {x.label}</td><td className="py-1.5 text-right">−{formatMXN(x.amount)}</td></tr>)}
           {row('Préstamos', loans ? `−${formatMXN(loans)}` : formatMXN(0))}
-          {(d.loanLines ?? []).map(l => <tr key={l.loan_id}><td colSpan={2} className="pb-1 pl-3 text-xs text-slate-500">{l.label}: {l.skipped ? 'este periodo se salta (autorizado por el director)' : `−${formatMXN(l.amount)} · saldo después: ${formatMXN(l.balance_after)}`}</td></tr>)}
+          {(d.loanLines ?? []).map(l => <tr key={l.loan_id}><td colSpan={2} className="pb-1 pl-3 text-xs text-slate-500">{l.label}: {l.skipped ? 'este periodo se difiere completo (autorizado por el director)' : `−${formatMXN(l.amount)} · saldo después: ${formatMXN(l.balance_after)}`}{'carried' in l && l.carried ? ` · no alcanzó: ${formatMXN(l.carried as string)} pasan a la siguiente nómina` : ''}</td></tr>)}
           {row('Nómina neta', formatMXN(line.net_cents), true)}
           {row('Nómina reportada', line.reported_cents == null ? '—' : formatMXN(line.reported_cents))}
           {d.excused > 0 && <tr><td colSpan={2} className="pt-1 text-xs text-slate-500">{d.excused} falta(s) justificada(s)</td></tr>}

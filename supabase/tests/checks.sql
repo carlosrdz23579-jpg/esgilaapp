@@ -1065,3 +1065,38 @@ begin
   update public.employees set in_warmup = null where id in (c1, s1);
   raise notice 'OK: calentamiento configurable';
 end $$;
+
+-- 0051: adelantos de nómina y alumna en dos sucursales
+do $$
+declare admin uuid := (select id from public.app_users where email = 'carlosrdz23579@gmail.com');
+        dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        car uuid := (select id from public.companies where trade_name = 'ESGILA CAR');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        c1 uuid := (select id from public.employees where full_name = 'Coach 1');
+        ad uuid; sk uuid; a uuid; b uuid; pid uuid; ok boolean;
+begin
+  perform set_config('request.jwt.claim.sub', admin::text, true);
+  set local role authenticated;
+  ok := false; begin insert into public.loans (company_id, employee_id, lender, principal_cents, installment_cents, start_date, reason, kind)
+    values (car, c1, 'empresa', 200000, 50000, app.today_mx(), 'adelanto mal', 'adelanto'); exception when check_violation then ok := true; end;
+  if not ok then raise exception 'adelanto en parcialidades'; end if;
+  insert into public.loans (company_id, employee_id, lender, principal_cents, installment_cents, start_date, reason, kind)
+    values (car, c1, 'empresa', 200000, 200000, app.today_mx(), 'adelanto', 'adelanto') returning id into ad;
+  insert into public.loan_skips (loan_id, skip_date, reason, amount_cents) values (ad, app.today_mx(), 'necesita su pago', 50000) returning id into sk;
+  reset role;
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  update public.loans set status = 'activo' where id = ad;
+  update public.loan_skips set status = 'autorizado' where id = sk;
+  if (select amount_cents from public.loan_skips where id = sk) <> 50000 then raise exception 'diferido parcial'; end if;
+  insert into public.students (company_id, full_name, curp) values (car, 'Niña Dos Sucursales', 'AAAA000101MCLRRR01') returning id into a;
+  insert into public.students (company_id, full_name, guardian_name) values (vin, 'Niña Dos Sucursales', 'Mamá') returning id into b;
+  pid := public.link_students(a, b);
+  if (select curp from public.students where id = b) is null or (select guardian_name from public.students where id = a) is null then raise exception 'datos al ligar'; end if;
+  update public.students set guardian_phone = '8711234567' where id = a;
+  if (select guardian_phone from public.students where id = b) is distinct from '8711234567' then raise exception 'datos no se copiaron'; end if;
+  perform public.unlink_student(a);
+  if (select person_id from public.students where id = b) is not null then raise exception 'desligar'; end if;
+  reset role;
+  raise notice 'OK: adelantos y alumna en dos sucursales';
+end $$;

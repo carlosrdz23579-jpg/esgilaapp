@@ -24,3 +24,17 @@ test('préstamo del director con interés: total = capital + interés', () => {
   const d: Loan = { ...base, id: 'd', lender: 'director', totalCents: 220000n, installmentCents: 50000n };
   assert.equal(loanLinesForPeriod([d], [], p)[0].balanceAfterCents, 170000n);
 });
+
+test('adelanto: se cobra primero, se difiere en parte y lo que no alcanza pasa a la siguiente', async () => {
+  const { capLoanLines } = await import('./loans.ts');
+  const p = { start: '2026-11-16', end: '2026-11-30' };
+  const prest: Loan = { id: 'p', label: 'Préstamo', lender: 'empresa', totalCents: 100000n, paidCents: 0n, installmentCents: 30000n, startDate: '2026-11-01', status: 'activo' };
+  const adel: Loan = { id: 'a', label: 'Adelanto', lender: 'empresa', totalCents: 200000n, paidCents: 0n, installmentCents: 200000n, startDate: '2026-11-20', status: 'activo', kind: 'adelanto' };
+  const lines = loanLinesForPeriod([prest, adel], [], p);
+  assert.deepEqual(lines.map(l => l.loanId), ['a', 'p']);
+  const capped = capLoanLines(lines, 210000n);
+  assert.equal(capped[0].amountCents, 200000n); assert.equal(capped[1].amountCents, 10000n); assert.equal(capped[1].carriedCents, 20000n);
+  const part = loanLinesForPeriod([adel], [{ loanId: 'a', date: '2026-11-25', status: 'autorizado', amountCents: 50000n }], p)[0];
+  assert.equal(part.amountCents, 50000n); assert.equal(part.skipped, false); assert.equal(part.balanceAfterCents, 150000n);
+  assert.equal(loanLinesForPeriod([adel], [], { start: '2026-11-01', end: '2026-11-15' }).length, 0);   // aún no se daba
+});

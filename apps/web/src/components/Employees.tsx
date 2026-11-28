@@ -503,9 +503,9 @@ function AdjustmentsPanel({ emp, table, title, newLabel, placeholder, help }:
   );
 }
 
-interface LoanRow { id: string; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string;
+interface LoanRow { id: string; kind: 'prestamo' | 'adelanto'; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string;
   reason: string; status: 'pendiente' | 'activo' | 'rechazado' | 'liquidado' | 'cancelado'; created_by: string; decision_note: string | null; created_at: string }
-interface SkipRow { id: string; loan_id: string; skip_date: string; reason: string; status: 'pendiente' | 'autorizado' | 'rechazado' }
+interface SkipRow { id: string; loan_id: string; skip_date: string; reason: string; status: 'pendiente' | 'autorizado' | 'rechazado'; amount_cents: number | null }
 const LSTAT: Record<LoanRow['status'], string> = { pendiente: 'bg-amber-100 text-amber-700', activo: 'bg-blue-100 text-blue-700',
   liquidado: 'bg-green-100 text-green-700', rechazado: 'bg-slate-200 text-slate-600', cancelado: 'bg-slate-200 text-slate-600' };
 
@@ -514,18 +514,19 @@ function LoansPanel({ emp }: { emp: Emp }) {
   const { can, user } = useAuth();
   const [rows, setRows] = useState<LoanRow[]>([]); const [paid, setPaid] = useState<Record<string, number>>({}); const [skips, setSkips] = useState<SkipRow[]>([]);
   const [open, setOpen] = useState(false); const [msg, setMsg] = useState<string | null>(null);
+  const [adv, setAdv] = useState(false); const [a, setA] = useState({ amount: '', date: new Date().toLocaleDateString('en-CA'), reason: '' });
   const [f, setF] = useState({ lender: 'empresa' as 'empresa' | 'director', principal: '', interest: '', installment: '', start: new Date().toLocaleDateString('en-CA'), reason: '' });
   const isDirector = user?.role === 'director';
 
   const load = useCallback(async () => {
-    const l = await supabase.from('loans').select('id,lender,principal_cents,interest_cents,installment_cents,start_date,reason,status,created_by,decision_note,created_at')
+    const l = await supabase.from('loans').select('id,kind,lender,principal_cents,interest_cents,installment_cents,start_date,reason,status,created_by,decision_note,created_at')
       .eq('employee_id', emp.id).order('created_at', { ascending: false });
     if (l.error) return setMsg(l.error.message);
     const list = (l.data as LoanRow[]) ?? []; setRows(list);
     if (!list.length) { setPaid({}); setSkips([]); return; }
     const ids = list.map(x => x.id);
     const [p, s] = await Promise.all([supabase.from('loan_payments').select('loan_id,amount_cents').in('loan_id', ids),
-      supabase.from('loan_skips').select('id,loan_id,skip_date,reason,status').in('loan_id', ids).order('skip_date', { ascending: false })]);
+      supabase.from('loan_skips').select('id,loan_id,skip_date,reason,status,amount_cents').in('loan_id', ids).order('skip_date', { ascending: false })]);
     const m: Record<string, number> = {}; for (const x of (p.data as { loan_id: string; amount_cents: number }[]) ?? []) m[x.loan_id] = (m[x.loan_id] ?? 0) + x.amount_cents;
     setPaid(m); setSkips((s.data as SkipRow[]) ?? []);
   }, [emp.id]);
@@ -542,6 +543,15 @@ function LoansPanel({ emp }: { emp: Emp }) {
     if (error) return setMsg(error.message);
     setOpen(false); load();
   }
+  async function addAdvance(e: React.FormEvent) {
+    e.preventDefault(); setMsg(null);
+    const c = pesosToCents(a.amount); if (!c) return setMsg('Revisa el monto.');
+    if (!window.confirm(`Adelanto de nómina de ${formatMXN(c)} dado el ${a.date}. Se descuenta completo en la nómina que cubre ese día; si su pago no alcanza, el resto pasa a la siguiente. Queda pendiente de autorizar. ¿Registrar?`)) return;
+    const { error } = await supabase.from('loans').insert({ company_id: emp.company_id, employee_id: emp.id, kind: 'adelanto', lender: 'empresa', principal_cents: c,
+      interest_cents: 0, installment_cents: c, start_date: a.date, reason: a.reason.trim() || 'Adelanto de nómina' });
+    if (error) return setMsg(error.message);
+    setAdv(false); setA({ ...a, amount: '', reason: '' }); load();
+  }
   async function setStatus(l: LoanRow, status: 'activo' | 'rechazado' | 'cancelado') {
     const note = window.prompt(`¿${{ activo: 'Autorizar', rechazado: 'Rechazar', cancelado: 'Cancelar' }[status]} este préstamo? Nota (opcional):`);
     if (note === null) return;
@@ -556,10 +566,13 @@ function LoansPanel({ emp }: { emp: Emp }) {
     if (error) setMsg(error.message); else load();
   }
   async function skip(l: LoanRow) {
-    const d = window.prompt('¿Qué periodo se salta? Escribe una fecha dentro de ese periodo (AAAA-MM-DD):', new Date().toLocaleDateString('en-CA'));
+    const d = window.prompt('¿Qué nómina se difiere? Escribe una fecha dentro de ese periodo (AAAA-MM-DD):', new Date().toLocaleDateString('en-CA'));
     if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+    const part = window.prompt('¿Cuánto SÍ se le descuenta en esa nómina? Deja vacío para no descontarle nada (todo pasa a la siguiente):', '');
+    if (part === null) return;
+    const amt = part.trim() ? pesosToCents(part) : null; if (part.trim() && !amt) return setMsg('Monto inválido.');
     const reason = window.prompt('Motivo (lo pidió el empleado porque…):'); if (!reason?.trim()) return;
-    const { error } = await supabase.from('loan_skips').insert({ loan_id: l.id, skip_date: d, reason: reason.trim() });
+    const { error } = await supabase.from('loan_skips').insert({ loan_id: l.id, skip_date: d, reason: reason.trim(), amount_cents: amt });
     if (error) setMsg(error.message); else load();
   }
   async function decideSkip(s: SkipRow, status: 'autorizado' | 'rechazado') {
@@ -570,8 +583,17 @@ function LoansPanel({ emp }: { emp: Emp }) {
 
   return (
     <div className="space-y-2 border-t pt-4">
-      <div className="flex items-center"><h4 className="text-sm font-semibold">Préstamos</h4>
-        {canEdit && <button className="ml-auto text-sm text-brand" onClick={() => setOpen(!open)}>+ Nuevo préstamo</button>}</div>
+      <div className="flex items-center"><h4 className="text-sm font-semibold">Préstamos y adelantos</h4>
+        {canEdit && <span className="ml-auto space-x-3"><button className="text-sm text-brand" onClick={() => { setAdv(!adv); setOpen(false); }}>+ Adelanto de nómina</button>
+          <button className="text-sm text-brand" onClick={() => { setOpen(!open); setAdv(false); }}>+ Nuevo préstamo</button></span>}</div>
+      {adv && (
+        <form onSubmit={addAdvance} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-3">
+          <label className="text-xs">Monto adelantado ($)<input required inputMode="decimal" className={field} value={a.amount} onChange={e => setA({ ...a, amount: e.target.value })} /></label>
+          <label className="text-xs">Día en que se le dio<input type="date" required className={field} value={a.date} onChange={e => setA({ ...a, date: e.target.value })} /></label>
+          <label className="text-xs">Motivo (opcional)<input className={field} value={a.reason} onChange={e => setA({ ...a, reason: e.target.value })} /></label>
+          <p className="text-xs text-slate-500 sm:col-span-3">Se descuenta completo en la nómina que incluye ese día. Si su pago no alcanza, se descuenta lo que alcance y el resto pasa a la siguiente nómina. Se puede diferir (todo o una parte) con autorización del director.</p>
+          <div className="sm:col-span-3"><button className="rounded-lg border border-brand px-3 py-2 text-sm text-brand">Registrar adelanto (queda pendiente de autorizar)</button></div>
+        </form>)}
       {open && (
         <form onSubmit={add} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
           <label className="text-xs">Quién presta<select className={field} value={f.lender} onChange={e => setF({ ...f, lender: e.target.value as 'empresa' | 'director', interest: '' })}>
@@ -592,21 +614,21 @@ function LoansPanel({ emp }: { emp: Emp }) {
         return (
           <div key={l.id} className="space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <b>{l.lender === 'director' ? 'Préstamo personal del director' : 'Préstamo de la empresa'}</b>
+              <b>{l.kind === 'adelanto' ? 'Adelanto de nómina' : l.lender === 'director' ? 'Préstamo personal del director' : 'Préstamo de la empresa'}</b>
               <span>{formatMXN(l.principal_cents)}{l.interest_cents ? ` + ${formatMXN(l.interest_cents)} interés` : ''}</span>
-              <span className="text-xs text-slate-500">{formatMXN(l.installment_cents)} por periodo desde {l.start_date}</span>
+              <span className="text-xs text-slate-500">{l.kind === 'adelanto' ? `dado el ${l.start_date}; se descuenta en esa nómina` : `${formatMXN(l.installment_cents)} por periodo desde ${l.start_date}`}</span>
               <span className={`rounded-full px-2 py-0.5 text-xs ${LSTAT[l.status]}`}>{l.status}</span>
               {(l.status === 'activo' || l.status === 'liquidado') && <span className="ml-auto font-semibold">Saldo {formatMXN(balance)}</span>}
             </div>
             <p className="text-xs text-slate-400">{l.reason}{l.decision_note ? ` · ${l.decision_note}` : ''}</p>
-            {mine.map(s => <p key={s.id} className="text-xs">Saltar periodo del {s.skip_date}: <b>{s.status}</b> <span className="text-slate-400">({s.reason})</span>
+            {mine.map(s => <p key={s.id} className="text-xs">Diferir la nómina del {s.skip_date}{s.amount_cents ? ` (solo descontar ${formatMXN(s.amount_cents)})` : ' (completo)'}: <b>{s.status}</b> <span className="text-slate-400">({s.reason})</span>
               {s.status === 'pendiente' && isDirector && <> · <button className="text-green-700" onClick={() => decideSkip(s, 'autorizado')}>Autorizar</button> · <button className="text-red-700" onClick={() => decideSkip(s, 'rechazado')}>Rechazar</button></>}</p>)}
             <div className="space-x-3 text-xs">
               {l.status === 'pendiente' && canAuth && (l.created_by !== user?.id || isDirector) && (l.lender === 'empresa' || isDirector) && <>
                 <button className="text-green-700" onClick={() => setStatus(l, 'activo')}>Autorizar</button>
                 <button className="text-red-700" onClick={() => setStatus(l, 'rechazado')}>Rechazar</button></>}
               {l.status === 'activo' && canEdit && <>
-                <button className="text-brand" onClick={() => skip(l)}>Solicitar saltar un periodo</button>
+                <button className="text-brand" onClick={() => skip(l)}>Diferir una nómina (todo o una parte)</button>
                 <button className="text-brand" onClick={() => abono(l)}>Registrar abono fuera de nómina</button></>}
               {l.status === 'activo' && (canEdit || canAuth) && <button className="text-red-700" onClick={() => setStatus(l, 'cancelado')}>Cancelar</button>}
             </div>

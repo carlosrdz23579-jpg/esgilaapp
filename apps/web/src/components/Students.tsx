@@ -706,6 +706,7 @@ function StudentCard({ s: s0, classes, enr, canNotes, canCfg, onClose, onChanged
         </span>
       </div>
       {withdraw && <Withdraw s={s} onDone={() => { setWithdraw(false); changed(); }} onCancel={() => setWithdraw(false)} />}
+      <OtherBranch s={s} net={bal ? net : null} canManage={canManage} onChanged={changed} />
       <ModuleTabs id="ficha" tabs={tabs} value={cur} onChange={setTab} />
 
       {cur === 'perfil' && <StudentProfile s={s} onChanged={changed} />}
@@ -768,6 +769,56 @@ function Withdraw({ s, onDone, onCancel }: { s: Stu; onDone: () => void; onCance
       <div className="flex gap-2"><button disabled={!reason || busy} className="rounded-lg bg-red-600 px-3 py-1.5 text-white disabled:opacity-50" onClick={save}>Dar de baja</button>
         <button className="text-slate-500" onClick={onCancel}>Cancelar</button></div>
       {msg && <p className="text-red-700">{msg}</p>}
+    </div>
+  );
+}
+
+/** La misma alumna en la otra sucursal: cuenta ligada, su saldo y el total. */
+function OtherBranch({ s, net, canManage, onChanged }: { s: Stu; net: number | null; canManage: boolean; onChanged: () => void }) {
+  const { companies } = useAuth();
+  const [twins, setTwins] = useState<(Stu & { net: number | null })[]>([]); const [q, setQ] = useState(''); const [hits, setHits] = useState<Stu[]>([]);
+  const [open, setOpen] = useState(false); const [msg, setMsg] = useState<string | null>(null);
+  const others = companies.filter(c => c.id !== s.company_id);
+  const coName = (id: string) => companies.find(c => c.id === id)?.trade_name ?? '';
+  useEffect(() => {
+    if (!s.person_id) { setTwins([]); return; }
+    supabase.from('students').select('*').eq('person_id', s.person_id).neq('id', s.id).then(async r => {
+      const list = (r.data as Stu[]) ?? [];
+      setTwins(await Promise.all(list.map(async t => { try { const b = await studentBalance(t); return { ...t, net: b.owed + b.pendingReceipts - b.credit }; } catch { return { ...t, net: null }; } })));
+    });
+  }, [s.id, s.person_id]);
+  useEffect(() => {
+    if (!open || q.trim().length < 3) { setHits([]); return; }
+    const t = setTimeout(() => supabase.from('students').select('*').in('company_id', others.map(c => c.id)).ilike('full_name', `%${q.trim()}%`).order('full_name').limit(10)
+      .then(r => setHits((r.data as Stu[]) ?? [])), 250);
+    return () => clearTimeout(t);
+  }, [q, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!others.length) return null;
+  async function link(t: Stu) {
+    if (!confirm(`¿Ligar a ${s.full_name} (${coName(s.company_id)}) con ${t.full_name} (${coName(t.company_id)}) como la misma persona? Sus datos personales se comparten; plan, grupo, asistencia y caja siguen separados.`)) return;
+    const { error } = await supabase.rpc('link_students', { p_a: s.id, p_b: t.id }); if (error) return setMsg(error.message);
+    setOpen(false); setQ(''); onChanged();
+  }
+  async function unlink() {
+    if (!confirm('¿Quitar el enlace con la otra sucursal? Las dos cuentas siguen existiendo.')) return;
+    const { error } = await supabase.rpc('unlink_student', { p_student: s.id }); if (error) setMsg(error.message); else onChanged();
+  }
+  const total = net !== null && twins.every(t => t.net !== null) ? net + twins.reduce((n, t) => n + (t.net ?? 0), 0) : null;
+  return (
+    <div className="space-y-2">
+      {twins.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 px-3 py-2 text-sm">
+        <span>🔗 También en {twins.map(t => <b key={t.id} className="mr-1">{coName(t.company_id)}{t.evo_id ? ` (EVO ${t.evo_id})` : ''}{t.net !== null ? ` · ${t.net > 0 ? `debe ${formatMXN(t.net)}` : t.net < 0 ? `${formatMXN(-t.net)} a favor` : 'sin adeudos'}` : ''}{!t.is_active ? ' · baja' : ''}</b>)}</span>
+        {total !== null && <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${total > 0 ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>Saldo en ambas: {total > 0 ? `debe ${formatMXN(total)}` : total < 0 ? `${formatMXN(-total)} a favor` : 'sin adeudos'}</span>}
+        {canManage && <button className="ml-auto text-xs text-slate-500" onClick={unlink}>Quitar enlace</button>}</div>}
+      {!twins.length && canManage && !open && <button className="text-xs text-brand" onClick={() => { setOpen(true); setQ(s.full_name.split(' ').slice(0, 2).join(' ')); }}>🔗 ¿También va a {others.map(c => c.trade_name).join(' / ')}? Ligar su cuenta</button>}
+      {open && <div className="space-y-1 rounded-xl border p-3">
+        <div className="flex gap-2"><input autoFocus className={`${field} flex-1`} placeholder="Busca su nombre en la otra sucursal" value={q} onChange={e => setQ(e.target.value)} />
+          <button className="text-xs text-slate-500" onClick={() => setOpen(false)}>Cancelar</button></div>
+        {hits.map(h => <button key={h.id} onClick={() => link(h)} className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm hover:bg-slate-50">
+          <Photo path={h.photo_path} size={24} />{h.full_name}<span className="text-xs text-slate-500">{coName(h.company_id)}{h.evo_id ? ` · EVO ${h.evo_id}` : ''}{h.person_id ? ' · ya ligada' : ''}</span></button>)}
+        {q.trim().length >= 3 && !hits.length && <p className="text-xs text-slate-400">No encontré a nadie con ese nombre en la otra sucursal.</p>}
+      </div>}
+      {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
     </div>
   );
 }

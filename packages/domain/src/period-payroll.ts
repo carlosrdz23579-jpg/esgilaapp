@@ -3,7 +3,9 @@
 import { mulDivRound, type Cents } from './payroll.ts';
 import { conceptEarnings, hourlyRateForLate, type Concept, type WorkDay } from './concepts.ts';
 import { deductionsForPeriod, totalDeductions, type Deduction, type Period } from './deductions.ts';
-import type { LoanLine } from './loans.ts';
+import { capLoanLines, type LoanLine } from './loans.ts';
+
+const fmt = (c: Cents) => `$${(c / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${(c % 100n).toString().padStart(2, '0')}`;
 
 /** projected: día posterior al último reporte del checador; se paga según su horario hasta tener checadas. */
 export interface PeriodDay extends WorkDay { late: boolean; scheduled?: boolean; warmupInactive?: boolean; projected?: boolean }
@@ -34,7 +36,7 @@ export interface PeriodLine {
       extras: { id: string; label: string; amount: string; kind: string; start: string; end: string | null }[];
       deductions: { id: string; label: string; amount: string; kind: string; start: string; end: string | null }[] };
     loans: string;
-    loanLines: { loan_id: string; label: string; amount: string; skipped: boolean; balance_after: string }[];
+    loanLines: { loan_id: string; label: string; amount: string; skipped: boolean; balance_after: string; carried?: string }[];
     concepts: { key: string; label: string; kind: string; units: number; amount: string; detail: string }[];
     attendedDays: number; paidMinutes: number; faltas: number; excused: number; retardos: number;
     lateDeduction: { count: number; perLate: string; total: string } | null;
@@ -75,9 +77,11 @@ export function computePeriodLine(i: PeriodInput): PeriodLine {
   const manualPlus = manual.filter(m => m.amountCents > 0n).reduce((n, m) => n + m.amountCents, 0n);
   const manualMinus = manual.filter(m => m.amountCents < 0n).reduce((n, m) => n - m.amountCents, 0n);
 
-  const loanLines = i.loanLines ?? [];
-  const loans = loanLines.reduce((n, l) => n + l.amountCents, 0n);
   const gross = conceptsTotal + totalDeductions(extras) + manualPlus;
+  // Préstamos y adelantos: nunca dejan el neto en negativo; lo que no alcanza pasa a la siguiente nómina.
+  const loanLines = capLoanLines(i.loanLines ?? [], gross - lateTotal - warmTotal - totalDeductions(deds) - manualMinus);
+  for (const l of loanLines) if (l.carriedCents) warnings.push(`${l.label}: no alcanzó el pago; ${fmt(l.carriedCents)} pasan a la siguiente nómina.`);
+  const loans = loanLines.reduce((n, l) => n + l.amountCents, 0n);
   const deduction = lateTotal + warmTotal + totalDeductions(deds) + loans + manualMinus;
   const net = gross - deduction;
   if (net < 0n) warnings.push('El neto es negativo: revisa descuentos.');
@@ -100,7 +104,7 @@ export function computePeriodLine(i: PeriodInput): PeriodLine {
         deductions: i.deductions.map(e => ({ id: e.id, label: e.label, amount: e.amountCents.toString(), kind: e.kind, start: e.startDate, end: e.endDate ?? null })),
       },
       loans: loans.toString(),
-      loanLines: loanLines.map(l => ({ loan_id: l.loanId, label: l.label, amount: l.amountCents.toString(), skipped: l.skipped, balance_after: l.balanceAfterCents.toString() })),
+      loanLines: loanLines.map(l => ({ loan_id: l.loanId, label: l.label, amount: l.amountCents.toString(), skipped: l.skipped, balance_after: l.balanceAfterCents.toString(), ...(l.carriedCents ? { carried: l.carriedCents.toString() } : {}) })),
       concepts: lines.map(l => ({ key: l.key, label: l.label, kind: l.kind, units: l.units, amount: l.amountCents.toString(), detail: l.detail })),
       attendedDays: i.days.filter(d => d.attended).length,
       paidMinutes: i.days.reduce((n, d) => n + d.paidMinutes, 0),
