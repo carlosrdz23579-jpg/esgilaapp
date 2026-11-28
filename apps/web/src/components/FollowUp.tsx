@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isCoachName } from '../lib/warmup';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { usePersisted } from '../lib/usePersisted';
 import { Modal, ModuleTabs } from './ui';
 
 interface Ind { id: string; company_id: string; name: string; description: string | null; kind: 'si_no' | 'escala';
-  department_id: string | null; sort: number; is_active: boolean }
-interface Emp { id: string; full_name: string; company_id: string; department_id: string; work_days: number[] | null }
+  department_id: string | null; sort: number; is_active: boolean; warmup_only?: boolean }
+interface Emp { id: string; full_name: string; company_id: string; department_id: string; work_days: number[] | null; warm?: boolean }
+const EMP_COLS = 'id,full_name,company_id,department_id,work_days,in_warmup,departments(name)';
+// warm = participa en el calentamiento: lo de su ficha o, si no se definió, su departamento (Coach)
+const withWarm = (rows: unknown[]) => (rows as (Emp & { in_warmup: boolean | null; departments: { name: string } | null })[])
+  .map(({ in_warmup, departments, ...e }) => ({ ...e, warm: in_warmup ?? isCoachName(departments?.name) }));
 interface Mark { employee_id: string; indicator_id: string; date: string; value: number | null; author_name: string | null; created_at: string }
 interface Note { id: string; employee_id: string; date: string; visibility: 'publica' | 'privada'; body: string; author_name: string | null;
   created_by: string; created_at: string; deleted_at: string | null }
@@ -17,7 +22,7 @@ const TZ = 'America/Mexico_City';
 const todayMx = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
 const monthRange = (m: string) => [m + '-01', new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10)] as const;
 const fmtDate = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' });
-const applies = (i: Ind, e: Emp) => i.is_active && i.company_id === e.company_id && (!i.department_id || i.department_id === e.department_id);
+const applies = (i: Ind, e: Emp) => i.is_active && i.company_id === e.company_id && (!i.department_id || i.department_id === e.department_id) && (!i.warmup_only || e.warm !== false);
 
 /** Resumen de un indicador en un conjunto de marcas: sí/no → "8/10 (80 %)", escala → promedio. */
 function summarize(i: Ind, ms: Mark[]) {
@@ -37,8 +42,8 @@ export default function FollowUp() {
   const [me, setMe] = useState<Emp | null>(null);
   useEffect(() => {
     if (!user) return;
-    supabase.from('employees').select('id,full_name,company_id,department_id,work_days').eq('user_id', user.id).limit(1)
-      .then(r => setMe(((r.data as Emp[]) ?? [])[0] ?? null));
+    supabase.from('employees').select(EMP_COLS).eq('user_id', user.id).limit(1)
+      .then(r => setMe(withWarm(r.data ?? [])[0] ?? null));
   }, [user]);
   const tabs = ([canEdit && ['dia', 'Calificar el día'], canView && ['mes', 'Resumen del mes'], canCfg && ['catalogo', 'Indicadores'],
     me && ['mio', 'Mi seguimiento']].filter(Boolean)) as [string, string][];
@@ -50,12 +55,12 @@ export default function FollowUp() {
   const load = useCallback(async () => {
     setError(null);
     let i = supabase.from('indicators').select('*').order('sort').order('name');
-    let e = supabase.from('employees').select('id,full_name,company_id,department_id,work_days').eq('state', 'activo').order('full_name');
+    let e = supabase.from('employees').select(EMP_COLS).eq('state', 'activo').order('full_name');
     let d = supabase.from('departments').select('id,company_id,name').order('name');
     if (companyId !== 'all') { i = i.eq('company_id', companyId); e = e.eq('company_id', companyId); d = d.eq('company_id', companyId); }
     const [ri, re, rd] = await Promise.all([i, e, d]);
     setError(ri.error?.message ?? re.error?.message ?? rd.error?.message ?? null);
-    setInds((ri.data as Ind[]) ?? []); setEmps(((re.data as Emp[]) ?? []).filter(x => x.id !== me?.id)); setDepts((rd.data as Dept[]) ?? []);
+    setInds((ri.data as Ind[]) ?? []); setEmps(withWarm(re.data ?? []).filter(x => x.id !== me?.id)); setDepts((rd.data as Dept[]) ?? []);
   }, [companyId, me?.id]);
   useEffect(() => { load(); }, [load]);
 
@@ -200,7 +205,7 @@ function Catalog({ inds, depts, onChanged }: { inds: Ind[]; depts: Dept[]; onCha
   async function add(ev: React.FormEvent) {
     ev.preventDefault(); setMsg(null);
     const { error } = await supabase.from('indicators').insert({ ...form, name: form.name.trim(), description: form.description.trim() || null,
-      department_id: form.department_id || null, sort: inds.length + 1 });
+      department_id: form.department_id && form.department_id !== '__warm' ? form.department_id : null, warmup_only: form.department_id === '__warm', sort: inds.length + 1 });
     if (error) return setMsg(error.message.includes('unique') ? 'Ya existe un indicador con ese nombre.' : error.message);
     setForm({ ...form, name: '', description: '' }); onChanged();
   }
@@ -218,8 +223,8 @@ function Catalog({ inds, depts, onChanged }: { inds: Ind[]; depts: Dept[]; onCha
               <td className="px-3 py-2"><input className="w-full rounded border px-2 py-1 font-medium" defaultValue={i.name} onBlur={e => e.target.value.trim() && e.target.value !== i.name && patch(i, { name: e.target.value.trim() })} />
                 <input className="mt-1 w-full rounded border px-2 py-1 text-xs text-slate-500" placeholder="Descripción" defaultValue={i.description ?? ''} onBlur={e => e.target.value !== (i.description ?? '') && patch(i, { description: e.target.value || null })} /></td>
               <td className="px-3 py-2">{i.kind === 'si_no' ? 'Sí / No' : 'Escala 1–5'}</td>
-              <td className="px-3 py-2"><select className="rounded border px-2 py-1" value={i.department_id ?? ''} onChange={e => patch(i, { department_id: e.target.value || null })}>
-                <option value="">Todos</option>{depts.filter(d => d.company_id === i.company_id).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></td>
+              <td className="px-3 py-2"><select className="rounded border px-2 py-1" value={i.warmup_only ? '__warm' : i.department_id ?? ''} onChange={e => patch(i, e.target.value === '__warm' ? { department_id: null, warmup_only: true } : { department_id: e.target.value || null, warmup_only: false })}>
+                <option value="">Todos</option><option value="__warm">Quien hace calentamiento</option>{depts.filter(d => d.company_id === i.company_id).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></td>
               {companyId === 'all' && <td className="px-3 py-2">{companies.find(c => c.id === i.company_id)?.trade_name}</td>}
               <td className="px-3 py-2"><input type="checkbox" checked={i.is_active} onChange={e => patch(i, { is_active: e.target.checked })} /></td>
             </tr>))}</tbody>
@@ -233,7 +238,7 @@ function Catalog({ inds, depts, onChanged }: { inds: Ind[]; depts: Dept[]; onCha
         {companyId === 'all' && <label className="text-xs">Sucursal<select required className={`${field} block`} value={form.company_id} onChange={e => setForm({ ...form, company_id: e.target.value })}>
           <option value="">Elige…</option>{companies.map(c => <option key={c.id} value={c.id}>{c.trade_name}</option>)}</select></label>}
         <label className="text-xs">Aplica a<select className={`${field} block`} value={form.department_id} onChange={e => setForm({ ...form, department_id: e.target.value })}>
-          <option value="">Todos</option>{depts.filter(d => d.company_id === form.company_id).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+          <option value="">Todos</option><option value="__warm">Quien hace calentamiento</option>{depts.filter(d => d.company_id === form.company_id).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
         <button className="rounded-lg bg-brand px-4 py-2 text-sm text-white">Agregar</button>
       </form>
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
@@ -259,7 +264,9 @@ export function PersonFollowUp({ emp, inds, canWrite, own }: { emp: Emp | { id: 
     setMarks(((m.data as Mark[]) ?? []).filter(x => x.value !== null)); setNotes((n.data as Note[]) ?? []);
   }, [emp.id, month]);
   useEffect(() => { load(); }, [load]);
-  const e = { work_days: null, ...emp } as Emp;
+  const [warm, setWarm] = useState<boolean | undefined>((emp as Emp).warm);
+  useEffect(() => { if ((emp as Emp).warm === undefined) supabase.from('employees').select(EMP_COLS).eq('id', emp.id).then(r => setWarm(withWarm(r.data ?? [])[0]?.warm)); }, [emp]);
+  const e = { work_days: null, ...emp, warm } as Emp;
   const cols = allInds.filter(i => applies(i, e) || marks.some(m => m.indicator_id === i.id));
   const misses = marks.filter(m => { const i = allInds.find(x => x.id === m.indicator_id); return i && (i.kind === 'si_no' ? m.value === 0 : (m.value ?? 5) <= 2); });
 

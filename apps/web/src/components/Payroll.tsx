@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { inWarmup } from '../lib/warmup';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { formatMXN } from '../lib/money';
@@ -54,7 +55,7 @@ function PayrollAdmin({ companyId }: { companyId: string }) {
   const loadBase = useCallback(async () => {
     setMsg(null);
     const [e, s, r] = await Promise.all([
-      supabase.from('employees').select('id,full_name,company_id,state,work_days,department_id,group_id').eq('company_id', companyId).eq('state', 'activo').order('full_name'),
+      supabase.from('employees').select('id,full_name,company_id,state,work_days,department_id,group_id,in_warmup').eq('company_id', companyId).eq('state', 'activo').order('full_name'),
       supabase.from('pay_schedules').select('*').eq('company_id', companyId),
       supabase.from('payroll_runs').select('*').eq('company_id', companyId).neq('status', 'cancelada').order('period_start', { ascending: false }),
     ]);
@@ -184,7 +185,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
         const a = att.find(x => x.emp.id === emp.id)!;
         const line = computePeriodLine({
           period: { start: period.start, end: period.end }, payDate, lateDeductionBps: cfg?.late_deduction_bps ?? 2500, warmupDeductionMin: cfg?.warmup_deduction_min ?? 30, concepts,
-          warmupApplies: coachDepts.has(emp.department_id ?? ''),
+          warmupApplies: inWarmup(emp as { in_warmup?: boolean | null; department_id?: string | null }, coachDepts),
           days: a.days.map(d => isProj(d)
             ? { date: d.date, paidMinutes: d.scheduledMinutes, attended: true, excused: false, late: false, scheduled: true, projected: true, warmupInactive: noWarm.has(`${emp.id}|${d.date}`) }
             : { date: d.date, paidMinutes: d.paidMinutes, attended: d.attended, excused: d.excused,

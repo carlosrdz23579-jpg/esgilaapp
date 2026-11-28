@@ -1044,3 +1044,24 @@ begin
   reset role;
   raise notice 'OK: gastos';
 end $$;
+
+-- 0050: calentamiento configurable por persona
+do $$
+declare admin uuid := (select id from public.app_users where email = 'carlosrdz23579@gmail.com');
+        car uuid := (select id from public.companies where trade_name = 'ESGILA CAR');
+        c1 uuid := (select id from public.employees where full_name = 'Coach 1');
+        s1 uuid := (select id from public.employees where full_name = 'Staff 1');
+        ok boolean;
+begin
+  if not app.in_warmup(c1) or app.in_warmup(s1) then raise exception 'por departamento'; end if;
+  update public.employees set in_warmup = false where id = c1;
+  update public.employees set in_warmup = true where id = s1;
+  perform set_config('request.jwt.claim.sub', admin::text, true);
+  set local role authenticated;
+  insert into public.warmup_marks (company_id, employee_id, date, active) values (car, s1, app.today_mx() - 2, true);
+  ok := false; begin insert into public.warmup_marks (company_id, employee_id, date, active) values (car, c1, app.today_mx() - 2, false); exception when others then ok := true; end;
+  if not ok then raise exception 'marcó a quien no participa'; end if;
+  reset role;
+  update public.employees set in_warmup = null where id in (c1, s1);
+  raise notice 'OK: calentamiento configurable';
+end $$;

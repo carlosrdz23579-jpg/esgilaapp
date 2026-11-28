@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { inWarmup } from '../lib/warmup';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { usePersisted } from '../lib/usePersisted';
@@ -30,7 +31,7 @@ function useCompanyCfg(companyId: string) {
   return cfg;
 }
 
-interface Emp { id: string; full_name: string; company_id: string; work_days: number[]; department_id: string; user_id: string | null }
+interface Emp { id: string; full_name: string; company_id: string; work_days: number[]; department_id: string; user_id: string | null; in_warmup: boolean | null }
 interface PFile { id: string; company_id: string; kind: 'general' | 'mensual' | 'apunte'; employee_id: string | null; period_start: string; period_end: string | null;
   part: number | null; title: string | null; note: string | null; storage_path: string | null; file_name: string | null; mime: string | null; created_at: string;
   hidden_at: string | null; reviewed_at: string | null; late: boolean | null; deadline: string | null }
@@ -54,7 +55,7 @@ export default function CoachCalendar() {
   useEffect(() => {
     supabase.auth.getUser().then(async ({ data }) => {
       if (!data.user) return;
-      const r = await supabase.from('employees').select('id,full_name,company_id,work_days,department_id,user_id').eq('user_id', data.user.id).maybeSingle();
+      const r = await supabase.from('employees').select('id,full_name,company_id,work_days,department_id,user_id,in_warmup').eq('user_id', data.user.id).maybeSingle();
       setMe((r.data as Emp) ?? null);
     });
   }, []);
@@ -84,7 +85,7 @@ function useCoaches(companyId: string) {
       supabase.from('departments').select('id,name').eq('company_id', companyId),
     ]).then(([e, d]) => {
       const coach = new Set(((d.data ?? []) as { id: string; name: string }[]).filter(x => x.name.trim().toLowerCase() === 'coach').map(x => x.id));
-      setCoaches(((e.data ?? []) as Emp[]).filter(x => coach.has(x.department_id)));
+      setCoaches(((e.data ?? []) as Emp[]).filter(x => inWarmup(x, coach)));
     });
   }, [companyId]);
   return coaches;

@@ -558,18 +558,25 @@ function EvoImport({ onDone }: { onDone: () => void }) {
   const [history, setHistory] = useState<{ id: string; company_id: string; month: string; file_name: string; students: number; classes: number; created_at: string }[]>([]);
   useEffect(() => { supabase.from('evo_imports').select('*').order('created_at', { ascending: false }).limit(20).then(r => setHistory(r.data ?? [])); }, [busy]);
 
-  async function read(f: File) {
-    setMsg(null); setRep(null); setFile(f.name);
+  async function read(files: File[]) {
+    setMsg(null); setRep(null); setFile(files.map(f => f.name).join(', ').slice(0, 300));
     try {
       const XLSX = await import('xlsx');
-      const wb = XLSX.read(await f.arrayBuffer());
       const merged: EvoReport = { month: 0, year: 0, classes: [], warnings: [] };
-      for (const name of wb.SheetNames) {
-        const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, raw: false, defval: null });
-        const r = parseEvoSheet(rows);
-        if (r.month) { merged.month = r.month; merged.year = r.year; }
-        merged.classes.push(...r.classes); merged.warnings.push(...r.warnings.filter(w => !r.classes.length || !w.startsWith('No se encontró el mes')));
+      const months = new Set<string>();
+      for (const f of files) {
+        const wb = XLSX.read(await f.arrayBuffer());
+        let found = 0;
+        for (const name of wb.SheetNames) {
+          const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, raw: false, defval: null });
+          const r = parseEvoSheet(rows);
+          if (r.month) { merged.month = r.month; merged.year = r.year; months.add(`${r.month}/${r.year}`); }
+          merged.classes.push(...r.classes); found += r.classes.length;
+          merged.warnings.push(...r.warnings.filter(w => !r.classes.length || !w.startsWith('No se encontró el mes')).map(w => files.length > 1 ? `${f.name}: ${w}` : w));
+        }
+        if (!found && files.length > 1) merged.warnings.push(`${f.name}: no encontré alumnas en este archivo`);
       }
+      if (months.size > 1) return setMsg(`Los archivos son de meses distintos (${[...months].join(', ')}). Sube juntos solo los del mismo mes.`);
       if (!merged.classes.length) return setMsg('No encontré alumnas en el archivo. Debe ser el reporte de EVO "Asistencia Mensual por Instructor".');
       setRep(merged);
     } catch (e) { setMsg(`No se pudo leer el archivo: ${(e as Error).message}`); }
@@ -588,7 +595,8 @@ function EvoImport({ onDone }: { onDone: () => void }) {
     <div className="space-y-3">
       <div className="space-y-2 rounded-xl bg-white p-4 shadow-sm">
         <p className="text-sm text-slate-600">En EVO: <b>Actividades → Lista de asistencia mensual</b> y exporta a Excel. Puedes subir uno por clase o uno con varias; las alumnas se reconocen por su ID de EVO y no se duplican. Al volver a subir el mismo mes, esa clase se reemplaza con lo nuevo.</p>
-        <input type="file" accept=".xls,.xlsx,.csv" onChange={e => e.target.files?.[0] && read(e.target.files[0])} />
+        <input type="file" multiple accept=".xls,.xlsx,.csv" onChange={e => e.target.files?.length && read([...e.target.files])} />
+        <p className="text-xs text-slate-500">Puedes elegir varios archivos a la vez (ej. todas las listas de Baby Gym del mes).</p>
       </div>
       {rep && (
         <div className="space-y-3 rounded-xl bg-white p-4 shadow-sm">

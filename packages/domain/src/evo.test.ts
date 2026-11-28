@@ -37,3 +37,20 @@ test('horas en fracción de Excel y duración', () => {
   assert.equal(evoTime('02/06/2023'), null);
   assert.equal(classMinutes('16:00', '17:30'), 90);
 });
+
+test('lista de EVO con "Hasta: 5:00" pegado y horas sin AM/PM', () => {
+  const day = (n: number) => String(n);
+  const rows: unknown[][] = [
+    [null, 'Vane', null, 'Mes:', '10', '/', '2026'],
+    [null, 'Actividad', null, '*Baby Gym 1'],
+    [null, 'De:', null, '4:00 PM', null, 'Hasta: 5:00'],
+    [null, null, ...Array.from({ length: 31 }, (_, i) => day(i + 1))],
+    [null, 'Ana Pérez', 'ID:', '1321', null, null, null, 'M'],   // col 7 = día 6 (martes)
+    [null, 'De:', null, '6:00', null, 'Hasta:7:00'],
+    [null, null, ...Array.from({ length: 31 }, (_, i) => day(i + 1))],
+    [null, 'Luz Gómez', 'ID:', '1427', null, null, null, 'M'],
+  ];
+  const r = parseEvoSheet(rows);
+  assert.deepEqual(r.classes.map(c => [c.start, c.end, c.students.length]), [['16:00', '17:00', 1], ['18:00', '19:00', 1]]);
+  assert.deepEqual(r.classes[0].students[0].weekdays, [2]);
+});

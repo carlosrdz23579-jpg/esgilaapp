@@ -55,11 +55,17 @@ export function parseEvoSheet(rows: unknown[][]): EvoReport {
     if (iAct >= 0) { const v = findAfter(row, iAct, () => true); if (v) activity = txt(v).replace(/^\*/, '').trim(); }
     const iGrp = at(/^Grupo de actividades:?$/i);
     if (iGrp >= 0 && !activity) { const v = findAfter(row, iGrp, () => true); if (v) activity = txt(v); }
-    const iDe = at(/^De:?$/i);
+    // "De:" y "Hasta:" pueden venir con la hora en la celda siguiente o pegada ("Hasta: 5:00", "Hasta:6:00").
+    const iDe = cells.findIndex(c => /^De:?/i.test(c));
     if (iDe >= 0) {
-      start = evoTime(findAfter(row, iDe, v => evoTime(v) !== null));
-      const iH = at(/^Hasta:?$/i);
-      end = iH >= 0 ? evoTime(findAfter(row, iH, v => evoTime(v) !== null)) : null;
+      const inline = (i: number, re: RegExp) => { const rest = cells[i].replace(re, '').trim(); return rest ? rest : findAfter(row, i, v => evoTime(v) !== null); };
+      const iH = cells.findIndex(c => /^Hasta:?/i.test(c));
+      const rawS = inline(iDe, /^De:?/i), rawE = iH >= 0 ? inline(iH, /^Hasta:?/i) : undefined;
+      start = evoTime(rawS); end = rawE !== undefined ? evoTime(rawE) : null;
+      // Sin AM/PM: las clases son de 7:00 a 22:00, así que "4:00" o "6:00" son de la tarde, y el fin nunca es antes del inicio.
+      const pmFix = (t: string | null, raw: unknown) => t && !/[ap]\.?\s*m/i.test(txt(raw)) && Number(t.slice(0, 2)) >= 1 && Number(t.slice(0, 2)) <= 6 ? `${String(Number(t.slice(0, 2)) + 12).padStart(2, '0')}${t.slice(2)}` : t;
+      start = pmFix(start, rawS); end = pmFix(end, rawE);
+      if (start && end && end <= start && Number(end.slice(0, 2)) < 12) end = `${String(Number(end.slice(0, 2)) + 12).padStart(2, '0')}${end.slice(2)}`;
     }
     // Fila de números de día: muchas celdas 1..31 consecutivas que empiezan en 1
     const nums = cells.map((c, j) => [j, /^\d{1,2}$/.test(c) ? Number(c) : 0] as const).filter(([, n]) => n >= 1 && n <= 31);

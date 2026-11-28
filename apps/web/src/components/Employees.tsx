@@ -14,10 +14,10 @@ interface Emp {
   id: string; company_id: string; full_name: string; department_id: string; group_id: string | null;
   job_title: string | null; state: EState; hire_date: string | null; phone: string | null; email: string | null;
   curp: string | null; rfc: string | null; birth_date: string | null; address: string | null; contract_type: string | null;
-  is_head_coach: boolean; work_days: number[]; pay_method: string;
+  is_head_coach: boolean; work_days: number[]; pay_method: string; in_warmup: boolean | null;
 }
 
-const COLS = 'id,company_id,full_name,department_id,group_id,job_title,state,hire_date,phone,email,curp,rfc,birth_date,address,contract_type,is_head_coach,work_days,pay_method';
+const COLS = 'id,company_id,full_name,department_id,group_id,job_title,state,hire_date,phone,email,curp,rfc,birth_date,address,contract_type,is_head_coach,work_days,pay_method,in_warmup';
 const EMPTY = { full_name: '', company_id: '', department_id: '', group_id: '', job_title: '', hire_date: '', phone: '', email: '',
   curp: '', rfc: '', birth_date: '', address: '', contract_type: '', pay_method: 'efectivo' };
 const field = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
@@ -138,6 +138,7 @@ function EmployeeForm({ emp, depts, groups, scheds, onClose, onSaved, onChanged,
   const [f, setF] = useState({ ...EMPTY, ...(emp ? Object.fromEntries(Object.entries(emp).map(([k, v]) => [k, v ?? ''])) : {}), company_id: initialCompany } as typeof EMPTY);
   const [state, setState] = useState<EState>(emp?.state ?? 'activo');
   const [head, setHead] = useState<boolean>(emp?.is_head_coach ?? false);
+  const [warm, setWarm] = useState<boolean | null>(emp?.in_warmup ?? null);   // null = según el departamento
   const [workDays, setWorkDays] = useState<number[]>(emp?.work_days ?? [1, 2, 3, 4, 5, 6]);
   const [msg, setMsg] = useState<string | null>(null); const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof EMPTY, v: string) => setF(p => ({ ...p, [k]: v }));
@@ -147,8 +148,8 @@ function EmployeeForm({ emp, depts, groups, scheds, onClose, onSaved, onChanged,
   const isCoachDept = depts.find(d => d.id === f.department_id)?.name.trim().toLowerCase() === 'coach';
 
   // Cambios sin guardar: al cerrar o pasar a otro empleado se pregunta qué hacer.
-  const [initial] = useState(() => JSON.stringify({ f, head, workDays }));
-  const dirty = JSON.stringify({ f, head, workDays }) !== initial;
+  const [initial] = useState(() => JSON.stringify({ f, head, workDays, warm }));
+  const dirty = JSON.stringify({ f, head, workDays, warm }) !== initial;
   const [pending, setPending] = useState<null | (() => void)>(null);
   const go = (fn?: () => void) => { if (!fn) return; if (dirty) setPending(() => fn); else fn(); };
   useEffect(() => {
@@ -171,7 +172,7 @@ function EmployeeForm({ emp, depts, groups, scheds, onClose, onSaved, onChanged,
     const nz = (s: string) => (s.trim() === '' ? null : s.trim());
     const payload = { full_name: f.full_name.trim(), department_id: f.department_id, group_id: nz(f.group_id), job_title: nz(f.job_title),
       hire_date: nz(f.hire_date), phone: nz(f.phone), email: nz(f.email), curp: nz(f.curp?.toUpperCase?.() ?? ''), rfc: nz(f.rfc?.toUpperCase?.() ?? ''),
-      birth_date: nz(f.birth_date), address: nz(f.address), contract_type: nz(f.contract_type), pay_method: f.pay_method || 'efectivo', is_head_coach: isCoachDept ? head : false, work_days: [...workDays].sort((a, b) => a - b) };
+      birth_date: nz(f.birth_date), address: nz(f.address), contract_type: nz(f.contract_type), pay_method: f.pay_method || 'efectivo', is_head_coach: isCoachDept ? head : false, work_days: [...workDays].sort((a, b) => a - b), in_warmup: warm };
     const limited = { group_id: payload.group_id, job_title: payload.job_title, phone: payload.phone, email: payload.email,
       address: payload.address, work_days: payload.work_days };
     const res = emp
@@ -230,6 +231,8 @@ function EmployeeForm({ emp, depts, groups, scheds, onClose, onSaved, onChanged,
               <option value="">Sin grupo</option>{myGroups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select></label>
           {isCoachDept && full && <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={head} onChange={e => setHead(e.target.checked)} />Es Head Coach</label>}
+          {full && <label className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={warm ?? isCoachDept} onChange={e => setWarm(e.target.checked === isCoachDept ? null : e.target.checked)} />
+            Participa en el calentamiento activo<span className="text-xs text-slate-500">{warm === null ? `(como su departamento: ${isCoachDept ? 'sí' : 'no'})` : '(definido para esta persona)'} · si no participa, no aparece en la lista ni se le descuenta</span></label>}
           <fieldset className="sm:col-span-2 text-xs">
             <legend>Días que trabaja (si el día de pago no es uno de ellos, se le paga su día laborable anterior)</legend>
             <div className="mt-1 flex flex-wrap gap-3">
