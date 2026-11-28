@@ -7,8 +7,8 @@ const row = (o: Record<string, string | null>) => ({ 'TIPO': 'Cobro', 'VENTA EXC
 test('montos, fechas y conceptos de EVO', () => {
   assert.equal(evoMoney('2.370,00'), 237000); assert.equal(evoMoney('790,00'), 79000); assert.equal(evoMoney(1585), 158500);
   assert.equal(evoStamp('18/11/2026 - 16:47'), '2026-11-18T16:47:00-06:00'); assert.equal(evoStamp('04/11/2026'), '2026-11-04T00:00:00-06:00');
-  assert.deepEqual(evoConcept('Contrato--3 Horas por Semana Gimnasia '), { kind: 'contrato', name: '3 Horas por Semana Gimnasia' });
-  assert.deepEqual(evoConcept('Serviço-recargo 10%'), { kind: 'servicio', name: 'recargo 10%' });
+  assert.deepEqual(evoConcept('Contrato--3 Horas por Semana Gimnasia '), { kind: 'contrato', name: '3 Horas por Semana Gimnasia', discount: false });
+  assert.deepEqual(evoConcept('Serviço-recargo 10%'), { kind: 'servicio', name: 'recargo 10%', discount: false });
 });
 
 test('venta con saldo deudor, abonos y crédito de venta (adeudo)', () => {
@@ -42,4 +42,18 @@ test('sugerencia de plan por horas y disciplina', () => {
   assert.equal(suggestPlan('3 Horas por Semana Gimnasia', plans)?.id, 'a');
   assert.equal(suggestPlan('2 Horas por Semana Baby Gym', plans)?.id, 'b');
   assert.equal(suggestPlan('Festival', plans), null);
+});
+
+test('contrato con su descuento es un solo mes; varios contratos son varios meses; servicios repetidos son piezas', () => {
+  const mk = (id: string, venta: string, valor: string) => row({ 'CARGA': '13/11/2026 - 18:11', 'FORMAS DE COBRO': 'Efectivo', 'FECHA DE VENTA': '13/11/2026 - 18:11', 'ID DE VENTA': id, 'VENTA': venta, 'VALOR': valor });
+  const r = parseEvoCaja([
+    mk('1', 'Contrato--3 Horas por Semana Gimnasia /Contrato--3 Horas por Semana Gimnasia  (Descuento)', '975,00'),
+    mk('2', 'Contrato--3 Horas por Semana Gimnasia /Contrato--3 Horas por Semana Gimnasia  (Descuento)/Contrato--3 Horas por Semana Gimnasia /Contrato--3 Horas por Semana Gimnasia  (Descuento)', '1.950,00'),
+    mk('3', 'Serviço-Flores Chicas/Serviço-Flores Chicas/Serviço-Flores Chicas', '150,00'),
+  ]);
+  const by = Object.fromEntries(r.sales.map(s => [s.evo_sale_id, s]));
+  assert.deepEqual(by['1'].months, ['2026-11-01']); assert.equal(by['1'].discount, true);
+  assert.deepEqual(by['2'].months, ['2026-11-01', '2026-12-01']);
+  assert.equal(by['3'].qty, 3); assert.deepEqual(by['3'].months, []);
+  assert.equal(r.warnings.length, 0);
 });

@@ -1118,6 +1118,10 @@ begin
   rows := jsonb_set(rows, '{0,payments}', (rows->0->'payments') || '[{"ref":"c","paid_at":"2026-11-18T16:47:00-06:00","method":"Transferencia","amount_cents":237000,"installment":true}]');
   res := public.import_evo_sales(vin, rows);
   if (res->>'sales')::int <> 0 or (res->>'payments')::int <> 1 or (res->>'skipped')::int <> 2 then raise exception 'reimport: %', res; end if;
+  res := public.import_evo_sales(vin, '[{"evo_sale_id":"30","client_id":"823","client_name":"x","sold_at":"2026-11-13T18:11:00-06:00","seller":"",
+     "description":"3 Horas por Semana Gimnasia","kind":"contrato","month":"2026-11-01","months":["2026-11-01","2026-12-01"],"discount":true,"total_cents":195001,"payments":[]}]');
+  if (select count(*) from public.sale_lines l join public.sales s on s.id = l.sale_id where s.evo_sale_id = '30' and l.kind = 'mensualidad') <> 2
+     or (select sum(amount_cents) from public.sale_lines l join public.sales s on s.id = l.sale_id where s.evo_sale_id = '30') <> 195001 then raise exception 'meses'; end if;
   select id into sid from public.sales where company_id = vin and evo_sale_id = '21961';
   if (select balance_cents from public.sale_balances where sale_id = sid) <> 79000 then raise exception 'saldo'; end if;
   if (select evo_id from public.students where id = (select student_id from public.sales where id = sid)) <> '823' then raise exception 'cuenta'; end if;

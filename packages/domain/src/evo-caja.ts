@@ -13,6 +13,8 @@ export interface EvoPayment { ref: string; paid_at: string; method: string; amou
 export interface EvoSale {
   evo_sale_id: string; client_id: string; client_name: string; sold_at: string; seller: string;
   description: string; qty: number; kind: 'contrato' | 'servicio'; month: string;
+  months: string[];          // contratos: un mes por cada contrato de la venta (pagos adelantados de varios meses)
+  discount: boolean;         // trae renglón de descuento (pronto pago u otro)
   total_cents: number; paid_cents: number; owed_cents: number; payments: EvoPayment[];
 }
 export interface EvoCaja { sales: EvoSale[]; from: string | null; to: string | null; skipped: number; warnings: string[] }
@@ -35,12 +37,15 @@ export function evoStamp(v: unknown): string | null {
   return `${m[3]}-${p(m[2])}-${p(m[1])}T${p(m[4])}:${p(m[5])}:00-06:00`;
 }
 /** "Contrato--3 Horas por Semana Gimnasia " → { kind: contrato, name: "3 Horas por Semana Gimnasia" } */
-export function evoConcept(v: unknown): { kind: 'contrato' | 'servicio'; name: string } {
-  const s = txt(v).replace(/\(Descuento\)/gi, '').replace(/\s+/g, ' ').trim();
+/** "(Descuento)" es el renglón del descuento (p. ej. pronto pago) del mismo concepto: no es otra pieza ni otro mes. */
+export function evoConcept(v: unknown): { kind: 'contrato' | 'servicio'; name: string; discount: boolean } {
+  const raw = txt(v); const discount = /\(Descuento\)/i.test(raw);
+  const s = raw.replace(/\(Descuento\)/gi, '').replace(/\s+/g, ' ').trim();
   const m = s.match(/^(Contrato|Servi[cç]o|Producto|Produto)\s*-+\s*(.*)$/i);
-  if (!m) return { kind: 'servicio', name: s };
-  return { kind: /^contrato/i.test(m[1]) ? 'contrato' : 'servicio', name: m[2].trim() };
+  if (!m) return { kind: 'servicio', name: s, discount };
+  return { kind: /^contrato/i.test(m[1]) ? 'contrato' : 'servicio', name: m[2].trim(), discount };
 }
+const addMonth = (ym: string, n: number) => { const d = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + n, 1)); return d.toISOString().slice(0, 10); };
 
 /** "Transferencia - era con t.c…" → "Transferencia"; "Dinheiro" → "Efectivo" */
 export function evoMethod(v: unknown): string {
@@ -64,6 +69,7 @@ export function parseEvoCaja(rows: Row[]): EvoCaja {
     const first = rs[0];
     const concepts = txt(first['VENTA']).split(/\s*\/\s*(?=Contrato|Servi[cç]o|Produ)/i).map(evoConcept);
     const names = [...new Set(concepts.map(c => c.name))];
+    const pieces = Math.max(1, concepts.filter(c => !c.discount).length);
     if (names.length > 1) warnings.push(`Venta ${id}: trae varios conceptos (${names.join(', ')}); se importa con el primero.`);
     const owedAtSale = rs.filter(r => txt(r['TIPO']) === 'Sin recibo').reduce((n, r) => n + evoMoney(r['VALOR']), 0);
     const cobros = rs.filter(r => txt(r['TIPO']) === 'Cobro');
@@ -83,7 +89,8 @@ export function parseEvoCaja(rows: Row[]): EvoCaja {
     }).sort((a, b) => a.paid_at.localeCompare(b.paid_at));
     const c = concepts[0] ?? { kind: 'servicio' as const, name: '' };
     sales.push({ evo_sale_id: id, client_id: txt(first['ID CLIENTE']), client_name: txt(first['NOMBRE']), sold_at: soldAt, seller: txt(first['EMPLEADO']),
-      description: names[0] || '(sin concepto)', qty: concepts.length, kind: c.kind, month: `${soldAt.slice(0, 7)}-01`,   // mes de la venta (EVO genera el contrato de cada mes)
+      description: names[0] || '(sin concepto)', qty: pieces, kind: c.kind, month: `${soldAt.slice(0, 7)}-01`,   // mes de la venta (EVO genera el contrato de cada mes)
+      months: c.kind === 'contrato' ? Array.from({ length: pieces }, (_, k) => addMonth(soldAt.slice(0, 7), k)) : [], discount: concepts.some(x => x.discount),
       total_cents: total, paid_cents: paid, owed_cents: total - paid, payments });
   }
   sales.sort((a, b) => a.sold_at.localeCompare(b.sold_at));

@@ -34,7 +34,7 @@ grant select, insert, update on public.evo_concepts to authenticated;
 --            month (yyyy-mm-01), total_cents, payments: [{ ref, paid_at, method, amount_cents, installment }] }]
 create or replace function public.import_evo_sales(p_company uuid, p_rows jsonb)
 returns jsonb language plpgsql security definer set search_path = public, app as $$
-declare r jsonb; p jsonb; st uuid; sale uuid; fol int; c public.evo_concepts; sub uuid; pm uuid; lkind text; mon date;
+declare r jsonb; p jsonb; st uuid; sale uuid; fol int; c public.evo_concepts; sub uuid; pm uuid; lkind text; mon date; nm int; k int; tot bigint; part bigint;
         n_sales int := 0; n_new_students int := 0; n_pays int := 0; n_skip int := 0; warns text[] := '{}'; ex public.sales; me text := app.author_name(auth.uid());
 begin
   if not (app.has_perm('cashbox','configure',p_company) or app.has_perm('billing','configure',p_company)) then
@@ -59,12 +59,6 @@ begin
       mon := nullif(r->>'month', '')::date;
       lkind := case when r->>'kind' = 'contrato' or c.target = 'plan' then 'mensualidad'
                    when c.target = 'producto' then 'producto' when c.target = 'anualidad' then 'anualidad' else 'otro' end;
-      sub := null;
-      if lkind = 'mensualidad' and st is not null and mon is not null then
-        select s.id into sub from public.subscriptions s
-         where s.student_id = st and s.cancelled_at is null and s.start_month <= mon and (s.end_month is null or s.end_month >= mon)
-         order by (s.plan_id = c.plan_id) desc nulls last limit 1;
-      end if;
       insert into public.folio_counters (company_id, last) values (p_company, 1)
         on conflict (company_id) do update set last = folio_counters.last + 1 returning last into fol;
       insert into public.sales (company_id, folio, student_id, customer_name, sold_at, sold_on, total_cents, note, seller_name, evo_sale_id)
@@ -72,11 +66,30 @@ begin
               ((r->>'sold_at')::timestamptz at time zone 'America/Mexico_City')::date, (r->>'total_cents')::bigint,
               'Importada de EVO · venta ' || (r->>'evo_sale_id'), coalesce(nullif(trim(r->>'seller'), ''), me), r->>'evo_sale_id')
       returning id into sale;
-      insert into public.sale_lines (sale_id, kind, student_id, subscription_id, month, product_id, year, qty, description, base_cents, amount_cents, detail, event_id)
-      values (sale, lkind, st, sub, case when lkind = 'mensualidad' then mon end, case when lkind = 'producto' then c.product_id end,
-              case when lkind = 'anualidad' then extract(year from coalesce(mon, (r->>'sold_at')::timestamptz::date))::int end,
-              greatest(coalesce((r->>'qty')::numeric, 1), 1), r->>'description', (r->>'total_cents')::bigint, (r->>'total_cents')::bigint,
-              jsonb_strip_nulls(jsonb_build_object('evo', true, 'plan_id', c.plan_id)), case when c.target = 'evento' then c.event_id end);
+      -- Mensualidades: un renglón por mes (pago adelantado de varios meses), el total repartido parejo.
+      if lkind = 'mensualidad' and jsonb_array_length(coalesce(r->'months', '[]'::jsonb)) > 0 then
+        nm := jsonb_array_length(r->'months'); tot := (r->>'total_cents')::bigint;
+        for k in 0 .. nm - 1 loop
+          mon := (r->'months'->>k)::date;
+          part := tot / nm + case when k = 0 then tot % nm else 0 end;
+          sub := null;
+          if st is not null then
+            select s.id into sub from public.subscriptions s
+             where s.student_id = st and s.cancelled_at is null and s.start_month <= mon and (s.end_month is null or s.end_month >= mon)
+             order by (s.plan_id = c.plan_id) desc nulls last limit 1;
+          end if;
+          insert into public.sale_lines (sale_id, kind, student_id, subscription_id, month, description, base_cents, amount_cents, detail)
+          values (sale, 'mensualidad', st, sub, mon, r->>'description' || case when nm > 1 then format(' (%s de %s)', k + 1, nm) else '' end, part, part,
+                  jsonb_strip_nulls(jsonb_build_object('evo', true, 'plan_id', c.plan_id, 'con_descuento', case when (r->>'discount')::boolean then true end)));
+        end loop;
+      else
+        insert into public.sale_lines (sale_id, kind, student_id, month, product_id, year, qty, description, base_cents, amount_cents, detail, event_id)
+        values (sale, lkind, st, case when lkind = 'mensualidad' then mon end, case when lkind = 'producto' then c.product_id end,
+                case when lkind = 'anualidad' then extract(year from coalesce(mon, (r->>'sold_at')::timestamptz::date))::int end,
+                greatest(coalesce((r->>'qty')::numeric, 1), 1), r->>'description', (r->>'total_cents')::bigint, (r->>'total_cents')::bigint,
+                jsonb_strip_nulls(jsonb_build_object('evo', true, 'plan_id', c.plan_id, 'con_descuento', case when (r->>'discount')::boolean then true end)),
+                case when c.target = 'evento' then c.event_id end);
+      end if;
       n_sales := n_sales + 1;
     else
       sale := ex.id;
