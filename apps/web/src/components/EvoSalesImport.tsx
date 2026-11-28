@@ -1,0 +1,141 @@
+import { useEffect, useMemo, useState } from 'react';
+import { supabase } from '../lib/supabase';
+import { formatMXN } from '../lib/money';
+import { parseEvoCaja, suggestPlan, type EvoCaja } from '@domain/evo-caja';
+
+// Importar el reporte de CAJA de EVO: cada venta con sus cobros. Crea las cuentas que falten con su código de EVO.
+const field = 'rounded-lg border border-slate-200 px-2 py-1 text-sm';
+const money = (c: number) => formatMXN(Math.round(c));
+interface Plan { id: string; discipline: string; name: string; hours_per_week: number | null }
+interface Prod { id: string; name: string }
+interface Ev { id: string; name: string }
+interface Map_ { target: string; plan_id: string | null; product_id: string | null; event_id: string | null }
+const TARGETS: [string, string][] = [['plan', 'Plan (mensualidad)'], ['anualidad', 'Anualidad'], ['producto', 'Producto'], ['evento', 'Evento'], ['otro', 'Otro (recargo, cambio de plan, etc.)']];
+
+function guess(kind: string, name: string, plans: Plan[], prods: Prod[]): Map_ {
+  const n = name.toLowerCase();
+  if (kind === 'contrato') return { target: 'plan', plan_id: suggestPlan(name, plans)?.id ?? null, product_id: null, event_id: null };
+  if (n.includes('anualidad')) return { target: 'anualidad', plan_id: null, product_id: null, event_id: null };
+  const p = prods.find(x => x.name.toLowerCase() === n);
+  if (p) return { target: 'producto', plan_id: null, product_id: p.id, event_id: null };
+  return { target: 'otro', plan_id: null, product_id: null, event_id: null };
+}
+
+export default function EvoSalesImport({ co }: { co: string }) {
+  const [rep, setRep] = useState<EvoCaja | null>(null); const [file, setFile] = useState(''); const [msg, setMsg] = useState<string | null>(null);
+  const [plans, setPlans] = useState<Plan[]>([]); const [prods, setProds] = useState<Prod[]>([]); const [events, setEvents] = useState<Ev[]>([]);
+  const [map, setMap] = useState<Record<string, Map_>>({}); const [known, setKnown] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null); const [result, setResult] = useState<{ sales: number; new_students: number; payments: number; skipped: number; warnings: string[] } | null>(null);
+  useEffect(() => {
+    Promise.all([supabase.from('plans').select('id,discipline,name,hours_per_week').eq('company_id', co).order('discipline').order('name'),
+      supabase.from('products').select('id,name').eq('company_id', co).is('deleted_at', null).order('name'),
+      supabase.from('events').select('id,name').eq('company_id', co).order('date', { ascending: false }),
+      supabase.from('evo_concepts').select('*').eq('company_id', co)]).then(([p, pr, e, m]) => {
+      setPlans((p.data as Plan[]) ?? []); setProds((pr.data as Prod[]) ?? []); setEvents((e.data as Ev[]) ?? []);
+      const saved: Record<string, Map_> = {}; for (const x of (m.data ?? []) as (Map_ & { description: string })[]) saved[x.description] = x;
+      setMap(saved); setKnown(new Set(Object.keys(saved)));
+    });
+  }, [co]);
+
+  async function read(files: File[]) {
+    setMsg(null); setRep(null); setResult(null); setFile(files.map(f => f.name).join(', '));
+    try {
+      const XLSX = await import('xlsx');
+      const rows: Record<string, unknown>[] = [];
+      for (const f of files) {
+        const wb = XLSX.read(await f.arrayBuffer());
+        const sh = wb.Sheets['CAIXA'] ?? wb.Sheets[wb.SheetNames[0]];
+        rows.push(...XLSX.utils.sheet_to_json<Record<string, unknown>>(sh, { raw: false, defval: null }));
+      }
+      const r = parseEvoCaja(rows);
+      if (!r.sales.length) return setMsg(r.warnings[0] ?? 'No encontré ventas en el archivo. ¿Es el reporte de caja de EVO?');
+      setRep(r);
+      setMap(m => { const out = { ...m }; for (const s of r.sales) if (!out[s.description]) out[s.description] = guess(s.kind, s.description, plans, prods); return out; });
+    } catch (e) { setMsg(`No pude leer el archivo: ${(e as Error).message}`); }
+  }
+
+  const concepts = useMemo(() => {
+    if (!rep) return [];
+    const g = new Map<string, { kind: string; n: number; total: number }>();
+    for (const s of rep.sales) { const x = g.get(s.description) ?? { kind: s.kind, n: 0, total: 0 }; x.n++; x.total += s.total_cents; g.set(s.description, x); }
+    return [...g.entries()].sort((a, b) => (a[1].kind === b[1].kind ? b[1].n - a[1].n : a[1].kind === 'contrato' ? -1 : 1));
+  }, [rep]);
+  const tot = rep ? { total: rep.sales.reduce((n, s) => n + s.total_cents, 0), paid: rep.sales.reduce((n, s) => n + s.paid_cents, 0), owed: rep.sales.reduce((n, s) => n + s.owed_cents, 0),
+    clients: new Set(rep.sales.map(s => s.client_id)).size } : null;
+  const byMethod = rep ? rep.sales.flatMap(s => s.payments).reduce<Record<string, number>>((m, p) => ({ ...m, [p.method]: (m[p.method] ?? 0) + p.amount_cents }), {}) : {};
+  const set = (d: string, v: Partial<Map_>) => setMap(m => ({ ...m, [d]: { ...m[d], ...v } }));
+  const missing = concepts.filter(([d]) => { const m = map[d]; return !m || (m.target === 'producto' && !m.product_id) || (m.target === 'evento' && !m.event_id); });
+
+  async function run() {
+    if (!rep) return;
+    if (!confirm(`Se importarán ${rep.sales.length} ventas (${money(tot!.total)}, cobrado ${money(tot!.paid)}, adeudo ${money(tot!.owed)}). Las ventas que ya se importaron antes no se duplican; solo se agregan sus cobros nuevos. ¿Continuar?`)) return;
+    setMsg(null); setBusy('Guardando conceptos…');
+    const { error: e1 } = await supabase.from('evo_concepts').upsert(concepts.map(([d]) => ({ company_id: co, description: d, target: map[d].target,
+      plan_id: map[d].target === 'plan' ? map[d].plan_id : null, product_id: map[d].target === 'producto' ? map[d].product_id : null,
+      event_id: map[d].target === 'evento' ? map[d].event_id : null, updated_at: new Date().toISOString() })), { onConflict: 'company_id,description' });
+    if (e1) { setBusy(null); return setMsg(e1.message); }
+    const acc = { sales: 0, new_students: 0, payments: 0, skipped: 0, warnings: [...rep.warnings] };
+    const B = 150;
+    for (let i = 0; i < rep.sales.length; i += B) {
+      setBusy(`Importando ${Math.min(i + B, rep.sales.length)} de ${rep.sales.length}…`);
+      const batch = rep.sales.slice(i, i + B).map(({ paid_cents: _p, owed_cents: _o, ...s }) => s);
+      const { data, error } = await supabase.rpc('import_evo_sales', { p_company: co, p_rows: batch });
+      if (error) { setBusy(null); setResult(acc); return setMsg(`Se detuvo en la venta ${i + 1}: ${error.message}. Lo anterior ya quedó guardado; puedes volver a subir el archivo y seguirá donde se quedó.`); }
+      const d = data as typeof acc; acc.sales += d.sales; acc.new_students += d.new_students; acc.payments += d.payments; acc.skipped += d.skipped; acc.warnings.push(...d.warnings);
+    }
+    setBusy(null); setResult(acc); setKnown(new Set(concepts.map(([d]) => d)));
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2 rounded-2xl bg-white p-4 shadow-sm">
+        <h3 className="font-semibold">Importar historial de caja de EVO</h3>
+        <p className="text-sm text-slate-600">En EVO: <b>Caja</b> → elige el rango de fechas → exportar a Excel. Puedes subir varios archivos (meses o sucursal) a la vez, y volver a subir uno más grande después: no se duplica nada.</p>
+        <input type="file" multiple accept=".xls,.xlsx,.csv" onChange={e => e.target.files?.length && read([...e.target.files])} />
+        <ul className="list-disc pl-5 text-xs text-slate-500">
+          <li>Cada venta se liga a la alumna por su <b>código de EVO</b>; si no existe, se crea su cuenta (sin plan). Al importar después una lista de EVO, cae en la misma cuenta.</li>
+          <li>"Crédito de venta" y "Saldo deudor" quedan como <b>adeudo</b>; aparecen en Adeudos y en el estado de cuenta.</li>
+          <li>Los cobros cuentan en el día en que se hicieron (reportes y flujo de ese mes), no en la caja de hoy.</li>
+        </ul>
+      </div>
+      {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
+      {rep && tot && <>
+        <div className="grid gap-3 sm:grid-cols-4">
+          <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Ventas · {rep.from} a {rep.to}</p><p className="text-xl font-semibold">{rep.sales.length}</p><p className="text-xs text-slate-500">{tot.clients} clientes · {file}</p></div>
+          <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Vendido</p><p className="text-xl font-semibold">{money(tot.total)}</p></div>
+          <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Cobrado (entró)</p><p className="text-xl font-semibold text-green-700">{money(tot.paid)}</p>
+            <p className="text-xs text-slate-500">{Object.entries(byMethod).map(([k, v]) => `${k} ${money(v)}`).join(' · ')}</p></div>
+          <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Adeudo</p><p className="text-xl font-semibold text-red-700">{money(tot.owed)}</p></div>
+        </div>
+        <div className="rounded-2xl bg-white p-4 shadow-sm">
+          <h4 className="mb-1 text-sm font-semibold">¿A qué corresponde cada concepto de EVO?</h4>
+          <p className="mb-2 text-xs text-slate-500">Los contratos se ligan al plan (por horas y disciplina, revisa la sugerencia). Lo que elijas se recuerda para la próxima importación.{missing.length ? ` Faltan ${missing.length} por definir.` : ''}</p>
+          <div className="max-h-[28rem] overflow-y-auto"><table className="w-full text-sm">
+            <thead className="sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-2 py-1">Concepto en EVO</th><th className="px-2 py-1 text-right">Ventas</th><th className="px-2 py-1">Es</th><th className="px-2 py-1">Cuál</th></tr></thead>
+            <tbody>{concepts.map(([d, x]) => { const m = map[d] ?? { target: 'otro', plan_id: null, product_id: null, event_id: null }; return (
+              <tr key={d} className={`border-t ${missing.some(y => y[0] === d) ? 'bg-amber-50' : ''}`}>
+                <td className="px-2 py-1">{x.kind === 'contrato' ? '📄 ' : ''}{d}{known.has(d) && <span className="ml-1 text-[11px] text-slate-400">(guardado)</span>}</td>
+                <td className="px-2 py-1 text-right text-xs">{x.n}<span className="block text-slate-400">{money(x.total)}</span></td>
+                <td className="px-2 py-1"><select className={field} value={m.target} onChange={e => set(d, { target: e.target.value })}>{TARGETS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
+                <td className="px-2 py-1">
+                  {m.target === 'plan' && <select className={field} value={m.plan_id ?? ''} onChange={e => set(d, { plan_id: e.target.value || null })}><option value="">— sin ligar a un plan —</option>
+                    {plans.map(p => <option key={p.id} value={p.id}>{p.discipline} · {p.name}</option>)}</select>}
+                  {m.target === 'producto' && <select className={field} value={m.product_id ?? ''} onChange={e => set(d, { product_id: e.target.value || null })}><option value="">Elige…</option>
+                    {prods.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+                  {m.target === 'evento' && (events.length ? <select className={field} value={m.event_id ?? ''} onChange={e => set(d, { event_id: e.target.value || null })}><option value="">Elige…</option>
+                    {events.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select> : <span className="text-xs text-slate-500">Crea el evento en Gastos → Eventos</span>)}
+                </td></tr>); })}</tbody></table></div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button disabled={!!busy || missing.length > 0} className="rounded-xl bg-brand px-4 py-2 text-sm font-medium text-white disabled:opacity-50" onClick={run}>Importar {rep.sales.length} ventas</button>
+          {busy && <span className="text-sm text-slate-500">{busy}</span>}
+          {missing.length > 0 && <span className="text-xs text-amber-700">Elige el producto o evento de los renglones en amarillo.</span>}
+        </div>
+      </>}
+      {result && <div className="space-y-1 rounded-2xl bg-green-50 p-4 text-sm text-green-800">
+        <p><b>Listo.</b> {result.sales} ventas nuevas · {result.payments} cobros · {result.new_students} cuentas nuevas creadas con su código de EVO{result.skipped ? ` · ${result.skipped} cobros ya estaban` : ''}.</p>
+        {result.warnings.length > 0 && <details className="text-xs text-amber-800"><summary>{result.warnings.length} avisos</summary>{result.warnings.map((w, i) => <p key={i}>{w}</p>)}</details>}
+      </div>}
+    </div>
+  );
+}

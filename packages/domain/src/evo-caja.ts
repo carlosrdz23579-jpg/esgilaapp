@@ -1,0 +1,107 @@
+// Lectura del reporte de CAJA de EVO (exportado a Excel, hoja CAIXA).
+// Cada renglón es un movimiento de una venta (ID DE VENTA):
+//   · TIPO "Cobro": dinero que entró (Efectivo, Tarjeta, Transferencia…), salvo FORMAS DE COBRO "Crédito de venta",
+//     que en EVO es un adeudo del cliente (no entró dinero).
+//   · TIPO "Sin recibo" / "Saldo deudor": lo que quedó a deber al momento de la venta.
+//   · "Status" (aperturas de caja), "Eliminado", ventas excluidas y cobros anulados se descartan.
+//   · Un cobro con "DATA ORIGINAL DA COBRANÇA" es un abono a algo que se debía (posterior a la venta).
+// Total de la venta = saldo deudor + lo cobrado al momento de la venta; si no hubo saldo deudor
+// (p. ej. contratos que EVO genera cada mes), el total es la suma de todos sus cobros, incluido el crédito.
+
+export type Row = Record<string, unknown>;
+export interface EvoPayment { ref: string; paid_at: string; method: string; amount_cents: number; installment: boolean }
+export interface EvoSale {
+  evo_sale_id: string; client_id: string; client_name: string; sold_at: string; seller: string;
+  description: string; qty: number; kind: 'contrato' | 'servicio'; month: string;
+  total_cents: number; paid_cents: number; owed_cents: number; payments: EvoPayment[];
+}
+export interface EvoCaja { sales: EvoSale[]; from: string | null; to: string | null; skipped: number; warnings: string[] }
+
+const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v)).trim();
+/** "2.370,00" → 237000 ; "790,00" → 79000 ; también acepta 2370 o "2370.5" */
+export function evoMoney(v: unknown): number {
+  if (typeof v === 'number') return Math.round(v * 100);
+  const s = txt(v).replace(/[$\s]/g, '');
+  if (!s) return 0;
+  const norm = /,\d{1,2}$/.test(s) ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+}
+/** "18/11/2026 - 16:47" o "18/11/2026" → "2026-11-18T16:47:00-06:00" (hora de Torreón) */
+export function evoStamp(v: unknown): string | null {
+  const m = txt(v).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s*-?\s*(\d{1,2}):(\d{2}))?/);
+  if (!m) return null;
+  const p = (x: string | undefined, d = '00') => (x ?? d).padStart(2, '0');
+  return `${m[3]}-${p(m[2])}-${p(m[1])}T${p(m[4])}:${p(m[5])}:00-06:00`;
+}
+/** "Contrato--3 Horas por Semana Gimnasia " → { kind: contrato, name: "3 Horas por Semana Gimnasia" } */
+export function evoConcept(v: unknown): { kind: 'contrato' | 'servicio'; name: string } {
+  const s = txt(v).replace(/\(Descuento\)/gi, '').replace(/\s+/g, ' ').trim();
+  const m = s.match(/^(Contrato|Servi[cç]o|Producto|Produto)\s*-+\s*(.*)$/i);
+  if (!m) return { kind: 'servicio', name: s };
+  return { kind: /^contrato/i.test(m[1]) ? 'contrato' : 'servicio', name: m[2].trim() };
+}
+
+/** "Transferencia - era con t.c…" → "Transferencia"; "Dinheiro" → "Efectivo" */
+export function evoMethod(v: unknown): string {
+  const s = txt(v).split(/\s+-\s+/)[0].trim();
+  if (/^dinheiro$/i.test(s)) return 'Efectivo';
+  return s;
+}
+
+export function parseEvoCaja(rows: Row[]): EvoCaja {
+  const warnings: string[] = []; let skipped = 0;
+  const groups = new Map<string, Row[]>();
+  for (const r of rows) {
+    const tipo = txt(r['TIPO']);
+    if (!tipo || tipo === 'Status' || tipo === 'Eliminado' || /^s[ií]/i.test(txt(r['VENTA EXCLUIDA'])) || /^s[ií]/i.test(txt(r['COBRO ANULADO']))) { skipped++; continue; }
+    const id = txt(r['ID DE VENTA']);
+    if (!id) { skipped++; continue; }
+    (groups.get(id) ?? groups.set(id, []).get(id)!).push(r);
+  }
+  const sales: EvoSale[] = [];
+  for (const [id, rs] of groups) {
+    const first = rs[0];
+    const concepts = txt(first['VENTA']).split(/\s*\/\s*(?=Contrato|Servi[cç]o|Produ)/i).map(evoConcept);
+    const names = [...new Set(concepts.map(c => c.name))];
+    if (names.length > 1) warnings.push(`Venta ${id}: trae varios conceptos (${names.join(', ')}); se importa con el primero.`);
+    const owedAtSale = rs.filter(r => txt(r['TIPO']) === 'Sin recibo').reduce((n, r) => n + evoMoney(r['VALOR']), 0);
+    const cobros = rs.filter(r => txt(r['TIPO']) === 'Cobro');
+    const atSale = cobros.filter(r => !txt(r['DATA ORIGINAL DA COBRANÇA'])).reduce((n, r) => n + evoMoney(r['VALOR']), 0);
+    const all = cobros.reduce((n, r) => n + evoMoney(r['VALOR']), 0);
+    const money = cobros.filter(r => !/cr[eé]dito de venta/i.test(txt(r['FORMAS DE COBRO'])) && evoMoney(r['VALOR']) > 0);
+    const paid = money.reduce((n, r) => n + evoMoney(r['VALOR']), 0);
+    let total = owedAtSale ? owedAtSale + atSale : all;
+    if (paid > total) { warnings.push(`Venta ${id}: lo cobrado (${paid / 100}) es más que el total calculado (${total / 100}); se toma lo cobrado.`); total = paid; }
+    const soldAt = evoStamp(first['FECHA DE VENTA']) ?? evoStamp(first['CARGA']) ?? '';
+    const seen = new Map<string, number>();
+    const payments = money.map(r => {
+      const base = `${txt(r['CARGA'])}|${txt(r['FORMAS DE COBRO'])}|${evoMoney(r['VALOR'])}`;
+      const k = (seen.get(base) ?? 0) + 1; seen.set(base, k);
+      return { ref: `${base}|${k}`, paid_at: evoStamp(r['CARGA']) ?? soldAt, method: evoMethod(r['FORMAS DE COBRO']), amount_cents: evoMoney(r['VALOR']),
+        installment: !!txt(r['DATA ORIGINAL DA COBRANÇA']) || (evoStamp(r['CARGA']) ?? '').slice(0, 10) > soldAt.slice(0, 10) };
+    }).sort((a, b) => a.paid_at.localeCompare(b.paid_at));
+    const c = concepts[0] ?? { kind: 'servicio' as const, name: '' };
+    sales.push({ evo_sale_id: id, client_id: txt(first['ID CLIENTE']), client_name: txt(first['NOMBRE']), sold_at: soldAt, seller: txt(first['EMPLEADO']),
+      description: names[0] || '(sin concepto)', qty: concepts.length, kind: c.kind, month: `${soldAt.slice(0, 7)}-01`,   // mes de la venta (EVO genera el contrato de cada mes)
+      total_cents: total, paid_cents: paid, owed_cents: total - paid, payments });
+  }
+  sales.sort((a, b) => a.sold_at.localeCompare(b.sold_at));
+  const dates = sales.map(s => s.sold_at.slice(0, 10)).filter(Boolean);
+  if (!rows.length || !('ID DE VENTA' in (rows[0] ?? {}))) warnings.push('No parece el reporte de caja de EVO (falta la columna "ID DE VENTA").');
+  return { sales, from: dates[0] ?? null, to: dates[dates.length - 1] ?? null, skipped, warnings };
+}
+
+/** Sugerencia de plan para un contrato: mismas horas y la disciplina aparece en el nombre. */
+export function suggestPlan<P extends { id: string; discipline: string; name: string; hours_per_week: number | null }>(name: string, plans: P[]): P | null {
+  const n = name.toLowerCase();
+  const h = Number((n.match(/(\d+(?:[.,]\d+)?)\s*horas?/) ?? [])[1]?.replace(',', '.'));
+  const scored = plans.map(p => {
+    let s = 0;
+    if (h && p.hours_per_week && Math.abs(p.hours_per_week - h) < 0.01) s += 2;
+    if (n.includes(p.discipline.toLowerCase())) s += 2;
+    if (n.includes(p.name.toLowerCase())) s += 1;
+    return { p, s };
+  }).filter(x => x.s >= 3).sort((a, b) => b.s - a.s);
+  return scored[0]?.p ?? null;
+}

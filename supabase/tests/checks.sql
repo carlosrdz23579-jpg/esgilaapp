@@ -1100,3 +1100,27 @@ begin
   reset role;
   raise notice 'OK: adelantos y alumna en dos sucursales';
 end $$;
+
+-- 0052: importar caja de EVO
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        res jsonb; rows jsonb; sid uuid;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  rows := '[{"evo_sale_id":"21961","client_id":"823","client_name":"ROBERTA AGUIRRE CAMPOS","sold_at":"2026-09-12T10:12:00-06:00","seller":"Leonela",
+     "description":"Festival Equipos 2026","kind":"servicio","month":"2026-09-01","total_cents":790000,
+     "payments":[{"ref":"a","paid_at":"2026-09-12T10:12:00-06:00","method":"Tarjeta de crédito","amount_cents":237000,"installment":false},
+                 {"ref":"b","paid_at":"2026-10-17T10:36:00-06:00","method":"Transferencia","amount_cents":237000,"installment":true}]}]';
+  res := public.import_evo_sales(vin, rows);
+  if (res->>'sales')::int <> 1 or (res->>'new_students')::int <> 1 or (res->>'payments')::int <> 2 then raise exception 'import 1: %', res; end if;
+  rows := jsonb_set(rows, '{0,payments}', (rows->0->'payments') || '[{"ref":"c","paid_at":"2026-11-18T16:47:00-06:00","method":"Transferencia","amount_cents":237000,"installment":true}]');
+  res := public.import_evo_sales(vin, rows);
+  if (res->>'sales')::int <> 0 or (res->>'payments')::int <> 1 or (res->>'skipped')::int <> 2 then raise exception 'reimport: %', res; end if;
+  select id into sid from public.sales where company_id = vin and evo_sale_id = '21961';
+  if (select balance_cents from public.sale_balances where sale_id = sid) <> 79000 then raise exception 'saldo'; end if;
+  if (select evo_id from public.students where id = (select student_id from public.sales where id = sid)) <> '823' then raise exception 'cuenta'; end if;
+  reset role;
+  raise notice 'OK: importar caja EVO';
+end $$;

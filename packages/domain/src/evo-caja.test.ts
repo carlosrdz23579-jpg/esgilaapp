@@ -1,0 +1,45 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseEvoCaja, evoMoney, evoStamp, evoConcept, suggestPlan } from './evo-caja.ts';
+
+const row = (o: Record<string, string | null>) => ({ 'TIPO': 'Cobro', 'VENTA EXCLUIDA': 'No', 'COBRO ANULADO': 'No', 'DATA ORIGINAL DA COBRANÇA': null, 'ID CLIENTE': '823', 'NOMBRE': 'Roberta', 'EMPLEADO': 'Leonela', ...o });
+
+test('montos, fechas y conceptos de EVO', () => {
+  assert.equal(evoMoney('2.370,00'), 237000); assert.equal(evoMoney('790,00'), 79000); assert.equal(evoMoney(1585), 158500);
+  assert.equal(evoStamp('18/11/2026 - 16:47'), '2026-11-18T16:47:00-06:00'); assert.equal(evoStamp('04/11/2026'), '2026-11-04T00:00:00-06:00');
+  assert.deepEqual(evoConcept('Contrato--3 Horas por Semana Gimnasia '), { kind: 'contrato', name: '3 Horas por Semana Gimnasia' });
+  assert.deepEqual(evoConcept('Serviço-recargo 10%'), { kind: 'servicio', name: 'recargo 10%' });
+});
+
+test('venta con saldo deudor, abonos y crédito de venta (adeudo)', () => {
+  const v = 'Serviço-Festival Equipos 2026'; const id = '21961'; const fv = '12/09/2026 - 10:12';
+  const r = parseEvoCaja([
+    row({ 'CARGA': '18/11/2026 - 16:47', 'FORMAS DE COBRO': 'Crédito de venta', 'DATA ORIGINAL DA COBRANÇA': '17/10/2026', 'FECHA DE VENTA': fv, 'ID DE VENTA': id, 'VENTA': v, 'VALOR': '790,00' }),
+    row({ 'CARGA': '18/11/2026 - 16:47', 'FORMAS DE COBRO': 'Transferencia', 'DATA ORIGINAL DA COBRANÇA': '17/10/2026', 'FECHA DE VENTA': fv, 'ID DE VENTA': id, 'VENTA': v, 'VALOR': '2.370,00' }),
+    row({ 'CARGA': '17/10/2026 - 10:36', 'FORMAS DE COBRO': 'Transferencia', 'DATA ORIGINAL DA COBRANÇA': '12/09/2026', 'FECHA DE VENTA': fv, 'ID DE VENTA': id, 'VENTA': v, 'VALOR': '2.370,00' }),
+    row({ 'CARGA': fv, 'FORMAS DE COBRO': 'Tarjeta de crédito', 'FECHA DE VENTA': fv, 'ID DE VENTA': id, 'VENTA': v, 'VALOR': '2.370,00' }),
+    row({ 'CARGA': fv, 'TIPO': 'Sin recibo', 'FORMAS DE COBRO': 'Saldo deudor', 'FECHA DE VENTA': fv, 'ID DE VENTA': id, 'VENTA': v, 'VALOR': '5.530,00' }),
+    row({ 'CARGA': fv, 'TIPO': 'Status', 'ID DE VENTA': '' }),
+  ]);
+  const s = r.sales[0];
+  assert.equal(s.total_cents, 790000); assert.equal(s.paid_cents, 711000); assert.equal(s.owed_cents, 79000);
+  assert.deepEqual(s.payments.map(p => p.installment), [false, true, true]); assert.equal(r.skipped, 1);
+});
+
+test('contrato sin saldo deudor: total = todos los cobros; venta excluida se ignora', () => {
+  const r = parseEvoCaja([
+    row({ 'CARGA': '17/11/2026 - 18:00', 'FORMAS DE COBRO': 'Crédito de venta', 'DATA ORIGINAL DA COBRANÇA': '04/11/2026', 'FECHA DE VENTA': '04/11/2026 - 00:00', 'ID DE VENTA': '22888', 'VENTA': 'Contrato--3 Horas por Semana Gimnasia ', 'VALOR': '1.599,00' }),
+    row({ 'CARGA': '17/11/2026 - 18:00', 'FORMAS DE COBRO': 'Tarjeta de crédito', 'DATA ORIGINAL DA COBRANÇA': '04/11/2026', 'FECHA DE VENTA': '04/11/2026 - 00:00', 'ID DE VENTA': '22888', 'VENTA': 'Contrato--3 Horas por Semana Gimnasia ', 'VALOR': '416,00' }),
+    row({ 'CARGA': '17/11/2026 - 18:00', 'FORMAS DE COBRO': 'Efectivo', 'FECHA DE VENTA': '17/11/2026 - 18:00', 'ID DE VENTA': '9', 'VENTA': 'Serviço-x', 'VALOR': '10,00', 'VENTA EXCLUIDA': 'Sí' }),
+  ]);
+  assert.equal(r.sales.length, 1);
+  const s = r.sales[0];
+  assert.equal(s.kind, 'contrato'); assert.equal(s.month, '2026-11-01'); assert.equal(s.total_cents, 201500); assert.equal(s.owed_cents, 159900);
+});
+
+test('sugerencia de plan por horas y disciplina', () => {
+  const plans = [{ id: 'a', discipline: 'Gimnasia', name: '3 horas', hours_per_week: 3 }, { id: 'b', discipline: 'Baby Gym', name: '2 horas', hours_per_week: 2 }, { id: 'c', discipline: 'Gimnasia', name: '4 horas', hours_per_week: 4 }];
+  assert.equal(suggestPlan('3 Horas por Semana Gimnasia', plans)?.id, 'a');
+  assert.equal(suggestPlan('2 Horas por Semana Baby Gym', plans)?.id, 'b');
+  assert.equal(suggestPlan('Festival', plans), null);
+});

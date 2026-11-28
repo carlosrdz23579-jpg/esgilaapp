@@ -7,6 +7,7 @@ import { computeOwed, todayMx, monthName, type OwedItem } from '../lib/owed';
 import { toCents } from './Billing';
 import { Photo } from './StudentProfile';
 import { ModuleTabs } from './ui';
+import EvoSalesImport from './EvoSalesImport';
 import { takeNavData } from '../lib/nav';
 
 const field = 'rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
@@ -50,7 +51,8 @@ export default function Caja() {
     if (error) setMsg(error.message); else { setOpening(''); loadSession(); }
   }
   const tabs: [string, string][] = [...(canSell ? [['cobrar', 'Cobrar'] as [string, string]] : []), ['hoy', 'Hoy · flujo de caja'], ['adeudos', 'Adeudos']];
-  const current = tabs.some(t => t[0] === tab) ? tab : tabs[0][0];
+  const canImport = can('cashbox', 'configure') || can('billing', 'configure');
+  const current = tabs.some(t => t[0] === tab) || (tab === 'importar' && canImport) ? tab : tabs[0][0];
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 text-sm shadow-sm">
@@ -65,7 +67,8 @@ export default function Caja() {
       </div>
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
       {closing && session && <CloseCash session={session} methods={methods} onDone={() => { setClosing(false); loadSession(); }} />}
-      <ModuleTabs id="caja" tabs={tabs} value={current} onChange={setTab} />
+      <ModuleTabs id="caja" tabs={tabs} settings={canImport ? [['importar', 'Importar historial de EVO']] : []} value={current} onChange={setTab} />
+      {co && current === 'importar' && <EvoSalesImport co={co} />}
       {co && current === 'cobrar' && (session ? <Cobrar co={co} methods={methods} /> : <p className="rounded-xl border border-dashed bg-white p-4 text-sm text-slate-500">Abre tu caja para cobrar.</p>)}
       {co && current === 'hoy' && <Today co={co} methods={methods} />}
       {co && current === 'adeudos' && <Debts co={co} />}
