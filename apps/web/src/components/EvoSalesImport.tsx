@@ -254,11 +254,16 @@ export default function EvoSalesImport({ co }: { co: string }) {
  *  (pagó 3 de 4 semanas, 7 de 8 clases…). Se revisan y los elegidos se convierten en descuento. */
 function EvoDebtReview({ co }: { co: string }) {
   interface R { id: string; folio: number; sold_on: string; total_cents: number; students: { full_name: string } | null; sale_lines: { kind: string; description: string; month: string | null }[]; sale_payments: { amount_cents: number }[] }
-  interface Row { id: string; folio: number; date: string; who: string; what: string; total: number; owed: number; why: 'pronto' | 'parcial' | 'adeudo'; label: string }
+  interface Row { id: string; folio: number; date: string; who: string; what: string; total: number; owed: number; why: 'pronto' | 'hermanos' | 'otro' | 'parcial' | 'adeudo'; label: string }
   const [rows, setRows] = useState<Row[] | null>(null); const [sel, setSel] = useState<Set<string>>(new Set()); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null);
-  const [show, setShow] = useState<'pronto' | 'parcial' | 'adeudo' | 'todo'>('todo');
+  const [show, setShow] = useState<Row['why'] | 'todo'>('todo');
   function classify(total: number, owed: number): Pick<Row, 'why' | 'label'> {
-    if (Math.abs(owed - Math.round(total * 0.05)) <= 100) return { why: 'pronto', label: 'Pronto pago 5 %' };
+    const pct = (b: number) => Math.abs(owed - Math.round(total * b)) <= 100;
+    if (pct(0.05)) return { why: 'pronto', label: 'Pronto pago 5 %' };
+    if (pct(0.15)) return { why: 'hermanos', label: 'Hermanos 15 %' };
+    if (pct(1 - 0.85 * 0.95)) return { why: 'hermanos', label: 'Hermanos 15 % + pronto pago 5 %' };
+    if (pct(0.10)) return { why: 'otro', label: 'Descuento 10 %' };
+    if (pct(0.20)) return { why: 'otro', label: 'Descuento 20 %' };
     for (const n of [4, 8, 12, 16]) for (let k = 1; k < n; k++) {
       if (Math.abs(owed - (total * k) / n) <= 100) {
         const paid = n - k;
@@ -293,7 +298,7 @@ function EvoDebtReview({ co }: { co: string }) {
       }
     }
     out.sort((a, b) => a.date.localeCompare(b.date));
-    setRows(out); setSel(new Set(out.filter(x => x.why !== 'adeudo').map(x => x.id)));
+    setRows(out); setSel(new Set(out.filter(x => x.why !== 'adeudo' && x.why !== 'otro').map(x => x.id)));
   }
   async function convert() {
     if (!rows) return;
@@ -301,11 +306,11 @@ function EvoDebtReview({ co }: { co: string }) {
     if (!chosen.length || !confirm(`Se convertirán ${chosen.length} adeudos (${formatMXN(chosen.reduce((n, r) => n + r.owed, 0))}) en descuento. El total de cada venta baja a lo que se cobró; queda en su historial. ¿Continuar?`)) return;
     setBusy(true); setMsg(null);
     let n = 0, c = 0;
-    for (const why of ['pronto', 'parcial', 'adeudo'] as const) {
+    for (const why of ['pronto', 'hermanos', 'otro', 'parcial', 'adeudo'] as const) {
       const ids = chosen.filter(r => r.why === why).map(r => r.id); if (!ids.length) continue;
       for (let i = 0; i < ids.length; i += 300) {
         const { data, error } = await supabase.rpc('evo_convert_discount', { p_company: co, p_sales: ids.slice(i, i + 300),
-          p_reason: why === 'pronto' ? 'Pronto pago (EVO)' : why === 'parcial' ? 'Mes parcial (EVO)' : 'Ajuste de adeudo importado' });
+          p_reason: why === 'pronto' ? 'Pronto pago (EVO)' : why === 'hermanos' ? 'Descuento de hermanos (EVO)' : why === 'otro' ? 'Descuento (EVO)' : why === 'parcial' ? 'Mes parcial (EVO)' : 'Ajuste de adeudo importado' });
         if (error) { setBusy(false); return setMsg(error.message); }
         n += (data as { sales: number }).sales; c += (data as { cents: number }).cents;
       }
@@ -321,7 +326,7 @@ function EvoDebtReview({ co }: { co: string }) {
         <button type="button" disabled={!!loading} className="rounded-lg border border-amber-400 bg-white px-2 py-1 hover:bg-amber-100 disabled:opacity-60" onClick={load}>{loading ?? (rows ? 'Volver a revisar' : 'Revisar ventas importadas')}</button>
       </div>
       {rows && <>
-        <div className="flex flex-wrap gap-1">{([['todo', `Todas (${rows.length})`], ['pronto', `Pronto pago (${count('pronto')})`], ['parcial', `Mes parcial (${count('parcial')})`], ['adeudo', `Adeudo real (${count('adeudo')})`]] as const).map(([k, l]) =>
+        <div className="flex flex-wrap gap-1">{([['todo', `Todas (${rows.length})`], ['pronto', `Pronto pago (${count('pronto')})`], ['hermanos', `Hermanos (${count('hermanos')})`], ['otro', `Descuento 10/20 % (${count('otro')})`], ['parcial', `Mes parcial (${count('parcial')})`], ['adeudo', `Adeudo real (${count('adeudo')})`]] as const).map(([k, l]) =>
           <button key={k} onClick={() => setShow(k)} className={`rounded-full px-2 py-0.5 ${show === k ? 'bg-amber-600 text-white' : 'bg-white'}`}>{l}</button>)}</div>
         <div className="max-h-80 overflow-y-auto rounded bg-white text-slate-700">
           {list.map(r => <label key={r.id} className="flex items-center gap-2 border-b px-2 py-1 last:border-0">
@@ -332,7 +337,7 @@ function EvoDebtReview({ co }: { co: string }) {
           {!list.length && <p className="p-2 text-slate-400">Nada en esta lista.</p>}
         </div>
         <div className="flex items-center gap-2"><button disabled={busy || !sel.size} className="rounded-lg bg-amber-600 px-3 py-1 text-white disabled:opacity-50" onClick={convert}>Convertir {sel.size} en descuento</button>
-          <span>Los "adeudo real" no vienen marcados: revísalos uno por uno.</span></div>
+          <span>"Descuento 10/20 %" y "Adeudo real" no vienen marcados: revísalos y marca los que sí fueron descuento.</span></div>
       </>}
       {msg && <p className="font-medium">{msg}</p>}
     </div>
