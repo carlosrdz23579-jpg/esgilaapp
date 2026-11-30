@@ -112,3 +112,23 @@ export function suggestPlan<P extends { id: string; discipline: string; name: st
   }).filter(x => x.s >= 3).sort((a, b) => b.s - a.s);
   return scored[0]?.p ?? null;
 }
+
+/** "3 Horas por Semana Intermedio Gimnasia" → { discipline: "Intermedio Gimnasia", hours: 3, name: "3 horas por semana" }; "Pre-Equipo" → { discipline: "Pre-Equipo", hours: null, name: "Pre-Equipo" } */
+export function planFromEvo(name: string): { discipline: string; hours: number | null; name: string } {
+  const s = name.replace(/\s+/g, ' ').trim();
+  const m = s.match(/^(\d+(?:[.,]\d+)?)\s*horas?(?:\s+por\s+semana)?\s*(.*)$/i);
+  if (!m) return { discipline: s, hours: null, name: s };
+  const h = Number(m[1].replace(',', '.'));
+  return { discipline: m[2].trim() || 'General', hours: h, name: `${h} ${h === 1 ? 'hora' : 'horas'} por semana` };
+}
+
+/** Qué es probablemente un servicio de EVO: evento, producto (y su categoría), anualidad u otro. */
+export function serviceKind(name: string): { target: 'evento' | 'producto' | 'anualidad' | 'otro'; category?: 'indumentaria' | 'evento' | 'servicio' | 'accesorio' } {
+  const n = name.toLowerCase();
+  if (n.includes('anualidad')) return { target: 'anualidad' };
+  if (/recargo|cambio de plan|d[ií]a de clase|clase de/.test(n)) return { target: 'otro' };
+  if (/vestuario|leotardo|playera|lycra|moño|sudadera|chamarra|uniforme|short|calcet/.test(n)) return { target: 'producto', category: 'indumentaria' };
+  if (/boleto|intranet|carnet|flores/.test(n)) return { target: 'producto', category: /boleto/.test(n) ? 'evento' : /flores/.test(n) ? 'accesorio' : 'servicio' };
+  if (/festival|intramural|copa|curso|competencia|torneo|juez|vi[aá]ticos|exhibici|campamento/.test(n)) return { target: 'evento' };
+  return { target: 'producto', category: 'servicio' };
+}

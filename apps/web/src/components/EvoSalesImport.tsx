@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { formatMXN } from '../lib/money';
-import { parseEvoCaja, suggestPlan, type EvoCaja } from '@domain/evo-caja';
+import { parseEvoCaja, suggestPlan, planFromEvo, serviceKind, type EvoCaja } from '@domain/evo-caja';
 
 // Importar el reporte de CAJA de EVO: cada venta con sus cobros. Crea las cuentas que falten con su código de EVO.
 const field = 'rounded-lg border border-slate-200 px-2 py-1 text-sm';
@@ -12,13 +12,20 @@ interface Ev { id: string; name: string }
 interface Map_ { target: string; plan_id: string | null; product_id: string | null; event_id: string | null }
 const TARGETS: [string, string][] = [['plan', 'Plan (mensualidad)'], ['anualidad', 'Anualidad'], ['producto', 'Producto'], ['evento', 'Evento'], ['otro', 'Otro (recargo, cambio de plan, etc.)']];
 
-function guess(kind: string, name: string, plans: Plan[], prods: Prod[]): Map_ {
-  const n = name.toLowerCase();
-  if (kind === 'contrato') return { target: 'plan', plan_id: suggestPlan(name, plans)?.id ?? null, product_id: null, event_id: null };
-  if (n.includes('anualidad')) return { target: 'anualidad', plan_id: null, product_id: null, event_id: null };
-  const p = prods.find(x => x.name.toLowerCase() === n);
-  if (p) return { target: 'producto', plan_id: null, product_id: p.id, event_id: null };
-  return { target: 'otro', plan_id: null, product_id: null, event_id: null };
+// NEW = "agregar al catálogo" al importar (plan, producto o evento que todavía no existe)
+const NEW = '__new';
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+function guess(kind: string, name: string, plans: Plan[], prods: Prod[], events: Ev[]): Map_ {
+  const none = { plan_id: null, product_id: null, event_id: null };
+  if (kind === 'contrato') {
+    const np = planFromEvo(name);
+    const found = suggestPlan(name, plans) ?? plans.find(p => same(p.discipline, np.discipline) && same(p.name, np.name));
+    return { ...none, target: 'plan', plan_id: found?.id ?? NEW };
+  }
+  const p = prods.find(x => same(x.name, name)); if (p) return { ...none, target: 'producto', product_id: p.id };
+  const e = events.find(x => same(x.name, name)); if (e) return { ...none, target: 'evento', event_id: e.id };
+  const k = serviceKind(name);
+  return { ...none, target: k.target, product_id: k.target === 'producto' ? NEW : null, event_id: k.target === 'evento' ? NEW : null };
 }
 
 export default function EvoSalesImport({ co }: { co: string }) {
@@ -50,29 +57,89 @@ export default function EvoSalesImport({ co }: { co: string }) {
       const r = parseEvoCaja(rows);
       if (!r.sales.length) return setMsg(r.warnings[0] ?? 'No encontré ventas en el archivo. ¿Es el reporte de caja de EVO?');
       setRep(r);
-      setMap(m => { const out = { ...m }; for (const s of r.sales) if (!out[s.description]) out[s.description] = guess(s.kind, s.description, plans, prods); return out; });
+      setMap(m => { const out = { ...m }; for (const s of r.sales) if (!out[s.description]) out[s.description] = guess(s.kind, s.description, plans, prods, events); return out; });
     } catch (e) { setMsg(`No pude leer el archivo: ${(e as Error).message}`); }
   }
 
   const concepts = useMemo(() => {
     if (!rep) return [];
-    const g = new Map<string, { kind: string; n: number; total: number }>();
-    for (const s of rep.sales) { const x = g.get(s.description) ?? { kind: s.kind, n: 0, total: 0 }; x.n++; x.total += s.total_cents; g.set(s.description, x); }
+    const g = new Map<string, { kind: string; n: number; total: number; pieces: number; first: string; last: string }>();
+    for (const s of rep.sales) {
+      const x = g.get(s.description) ?? { kind: s.kind, n: 0, total: 0, pieces: 0, first: s.sold_at, last: s.sold_at };
+      x.n++; x.total += s.total_cents; x.pieces += Math.max(1, s.months.length || s.qty); if (s.sold_at < x.first) x.first = s.sold_at; if (s.sold_at > x.last) x.last = s.sold_at; g.set(s.description, x);
+    }
     return [...g.entries()].sort((a, b) => (a[1].kind === b[1].kind ? b[1].n - a[1].n : a[1].kind === 'contrato' ? -1 : 1));
   }, [rep]);
   const tot = rep ? { total: rep.sales.reduce((n, s) => n + s.total_cents, 0), paid: rep.sales.reduce((n, s) => n + s.paid_cents, 0), owed: rep.sales.reduce((n, s) => n + s.owed_cents, 0),
     clients: new Set(rep.sales.map(s => s.client_id)).size } : null;
   const byMethod = rep ? rep.sales.flatMap(s => s.payments).reduce<Record<string, number>>((m, p) => ({ ...m, [p.method]: (m[p.method] ?? 0) + p.amount_cents }), {}) : {};
-  const set = (d: string, v: Partial<Map_>) => setMap(m => ({ ...m, [d]: { ...m[d], ...v } }));
+  const set = (d: string, v: Partial<Map_>) => setMap(m => {
+    const cur = { ...m[d], ...v };
+    // al cambiar el tipo, si no hay uno existente elegido, se propone agregarlo al catálogo
+    if (v.target === 'plan' && !cur.plan_id) cur.plan_id = NEW;
+    if (v.target === 'producto' && !cur.product_id) cur.product_id = NEW;
+    if (v.target === 'evento' && !cur.event_id) cur.event_id = NEW;
+    return { ...m, [d]: cur };
+  });
+  const toCreate = concepts.filter(([d]) => { const m = map[d]; return m && ((m.target === 'plan' && m.plan_id === NEW) || (m.target === 'producto' && m.product_id === NEW) || (m.target === 'evento' && m.event_id === NEW)); });
+
+  // Agrega al catálogo lo que no existe: planes (con su disciplina y horas), productos (con su precio promedio) y eventos.
+  async function createMissing(): Promise<Record<string, Map_> | string> {
+    const out = { ...map };
+    const hp = await supabase.from('hour_prices').select('hours,price_cents').eq('company_id', co);
+    const tableHours = new Set(((hp.data ?? []) as { hours: number; price_cents: number | null }[]).filter(x => x.price_cents !== null).map(x => Number(x.hours)));
+    let newPlans = [...plans], newProds = [...prods], newEvents = [...events];
+    for (const [d, x] of toCreate) {
+      const m = { ...out[d] };
+      const unit = Math.round(x.total / Math.max(1, x.pieces));
+      if (m.target === 'plan') {
+        const np = planFromEvo(d);
+        let pl = newPlans.find(p => same(p.discipline, np.discipline) && same(p.name, np.name));
+        if (!pl) {
+          const useTable = np.hours !== null && tableHours.has(np.hours);
+          const r = await supabase.from('plans').insert({ company_id: co, discipline: np.discipline, name: np.name, hours_per_week: np.hours, use_table: useTable,
+            sort: newPlans.filter(p => same(p.discipline, np.discipline)).length + 1 }).select('id,discipline,name,hours_per_week').single();
+          if (r.error) return `Plan "${d}": ${r.error.message}`;
+          pl = r.data as Plan; newPlans = [...newPlans, pl];
+          if (!useTable) { const r2 = await supabase.from('plan_prices').insert({ plan_id: pl.id, effective_month: `${x.last.slice(0, 7)}-01`, price_cents: unit }); if (r2.error) return `Precio de "${d}": ${r2.error.message}`; }
+        }
+        m.plan_id = pl.id;
+      } else if (m.target === 'producto') {
+        let pr = newProds.find(p => same(p.name, d));
+        if (!pr) {
+          const r = await supabase.from('products').insert({ company_id: co, name: d, category: serviceKind(d).category ?? 'servicio', price_cents: unit }).select('id,name').single();
+          if (r.error) return `Producto "${d}": ${r.error.message}`;
+          pr = r.data as Prod; newProds = [...newProds, pr];
+        }
+        m.product_id = pr.id;
+      } else if (m.target === 'evento') {
+        let ev = newEvents.find(e => same(e.name, d));
+        if (!ev) {
+          const r = await supabase.from('events').insert({ company_id: co, name: d, date: x.last.slice(0, 10), notes: 'Creado al importar de EVO' }).select('id,name').single();
+          if (r.error) return `Evento "${d}": ${r.error.message}`;
+          ev = r.data as Ev; newEvents = [...newEvents, ev];
+        }
+        m.event_id = ev.id;
+      }
+      out[d] = m;
+    }
+    setPlans(newPlans); setProds(newProds); setEvents(newEvents); setMap(out);
+    return out;
+  }
   const missing = concepts.filter(([d]) => { const m = map[d]; return !m || (m.target === 'producto' && !m.product_id) || (m.target === 'evento' && !m.event_id); });
+
 
   async function run() {
     if (!rep) return;
-    if (!confirm(`Se importarán ${rep.sales.length} ventas (${money(tot!.total)}, cobrado ${money(tot!.paid)}, adeudo ${money(tot!.owed)}). Las ventas que ya se importaron antes no se duplican; solo se agregan sus cobros nuevos. ¿Continuar?`)) return;
-    setMsg(null); setBusy('Guardando conceptos…');
-    const { error: e1 } = await supabase.from('evo_concepts').upsert(concepts.map(([d]) => ({ company_id: co, description: d, target: map[d].target,
-      plan_id: map[d].target === 'plan' ? map[d].plan_id : null, product_id: map[d].target === 'producto' ? map[d].product_id : null,
-      event_id: map[d].target === 'evento' ? map[d].event_id : null, updated_at: new Date().toISOString() })), { onConflict: 'company_id,description' });
+    if (!confirm(`Se importarán ${rep.sales.length} ventas (${money(tot!.total)}, cobrado ${money(tot!.paid)}, adeudo ${money(tot!.owed)}).${toCreate.length ? ` Antes se agregan ${toCreate.length} planes, productos o eventos nuevos al catálogo.` : ''} Las ventas que ya se importaron antes no se duplican; solo se agregan sus cobros nuevos. ¿Continuar?`)) return;
+    setMsg(null); setBusy('Agregando al catálogo lo que falta…');
+    const created = await createMissing();
+    if (typeof created === 'string') { setBusy(null); return setMsg(created); }
+    setBusy('Guardando conceptos…');
+    const fx = (v: string | null) => (v === NEW ? null : v);
+    const { error: e1 } = await supabase.from('evo_concepts').upsert(concepts.map(([d]) => ({ company_id: co, description: d, target: created[d].target,
+      plan_id: created[d].target === 'plan' ? fx(created[d].plan_id) : null, product_id: created[d].target === 'producto' ? fx(created[d].product_id) : null,
+      event_id: created[d].target === 'evento' ? fx(created[d].event_id) : null, updated_at: new Date().toISOString() })), { onConflict: 'company_id,description' });
     if (e1) { setBusy(null); return setMsg(e1.message); }
     const acc = { sales: 0, new_students: 0, payments: 0, skipped: 0, warnings: [...rep.warnings] };
     const B = 150;
@@ -109,7 +176,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
         </div>
         <div className="rounded-2xl bg-white p-4 shadow-sm">
           <h4 className="mb-1 text-sm font-semibold">¿A qué corresponde cada concepto de EVO?</h4>
-          <p className="mb-2 text-xs text-slate-500">Los contratos se ligan al plan (por horas y disciplina, revisa la sugerencia). Lo que elijas se recuerda para la próxima importación.{missing.length ? ` Faltan ${missing.length} por definir.` : ''}</p>
+          <p className="mb-2 text-xs text-slate-500">Los contratos se ligan al plan (por horas y disciplina). Lo que no existe se marca <span className="rounded bg-green-50 px-1 text-green-700">➕ Agregar</span> y se da de alta al importar: los planes con su disciplina y horas (precio de la tabla por horas, o el promedio que se cobró), los productos con el precio promedio y los eventos con su fecha. Lo que elijas se recuerda para la próxima importación.{toCreate.length ? ` Se agregarán ${toCreate.length}.` : ''}{missing.length ? ` Faltan ${missing.length} por definir.` : ''}</p>
           <div className="max-h-[28rem] overflow-y-auto"><table className="w-full text-sm">
             <thead className="sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-2 py-1">Concepto en EVO</th><th className="px-2 py-1 text-right">Ventas</th><th className="px-2 py-1">Es</th><th className="px-2 py-1">Cuál</th></tr></thead>
             <tbody>{concepts.map(([d, x]) => { const m = map[d] ?? { target: 'otro', plan_id: null, product_id: null, event_id: null }; return (
@@ -118,12 +185,14 @@ export default function EvoSalesImport({ co }: { co: string }) {
                 <td className="px-2 py-1 text-right text-xs">{x.n}<span className="block text-slate-400">{money(x.total)}</span></td>
                 <td className="px-2 py-1"><select className={field} value={m.target} onChange={e => set(d, { target: e.target.value })}>{TARGETS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
                 <td className="px-2 py-1">
-                  {m.target === 'plan' && <select className={field} value={m.plan_id ?? ''} onChange={e => set(d, { plan_id: e.target.value || null })}><option value="">— sin ligar a un plan —</option>
+                  {m.target === 'plan' && <select className={`${field} ${m.plan_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.plan_id ?? ''} onChange={e => set(d, { plan_id: e.target.value || null })}>
+                    <option value={NEW}>➕ Agregar plan: {planFromEvo(d).discipline} · {planFromEvo(d).name}</option><option value="">— sin ligar a un plan —</option>
                     {plans.map(p => <option key={p.id} value={p.id}>{p.discipline} · {p.name}</option>)}</select>}
-                  {m.target === 'producto' && <select className={field} value={m.product_id ?? ''} onChange={e => set(d, { product_id: e.target.value || null })}><option value="">Elige…</option>
+                  {m.target === 'producto' && <select className={`${field} ${m.product_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.product_id ?? ''} onChange={e => set(d, { product_id: e.target.value || null })}>
+                    <option value={NEW}>➕ Agregar producto ({money(x.total / Math.max(1, x.pieces))} c/u)</option>
                     {prods.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
-                  {m.target === 'evento' && (events.length ? <select className={field} value={m.event_id ?? ''} onChange={e => set(d, { event_id: e.target.value || null })}><option value="">Elige…</option>
-                    {events.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select> : <span className="text-xs text-slate-500">Crea el evento en Gastos → Eventos</span>)}
+                  {m.target === 'evento' && <select className={`${field} ${m.event_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.event_id ?? ''} onChange={e => set(d, { event_id: e.target.value || null })}>
+                    <option value={NEW}>➕ Agregar evento</option>{events.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
                 </td></tr>); })}</tbody></table></div>
         </div>
         <div className="flex flex-wrap items-center gap-3">

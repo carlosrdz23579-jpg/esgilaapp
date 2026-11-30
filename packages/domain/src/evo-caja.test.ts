@@ -57,3 +57,14 @@ test('contrato con su descuento es un solo mes; varios contratos son varios mese
   assert.equal(by['3'].qty, 3); assert.deepEqual(by['3'].months, []);
   assert.equal(r.warnings.length, 0);
 });
+
+test('plan y servicio nuevos a partir del nombre de EVO', async () => {
+  const { planFromEvo, serviceKind } = await import('./evo-caja.ts');
+  assert.deepEqual(planFromEvo('4 Horas por Semana Intermedio Gimnasia'), { discipline: 'Intermedio Gimnasia', hours: 4, name: '4 horas por semana' });
+  assert.deepEqual(planFromEvo('1.5 Horas por Semana  Parkour'), { discipline: 'Parkour', hours: 1.5, name: '1.5 horas por semana' });
+  assert.deepEqual(planFromEvo('Pre-Equipo'), { discipline: 'Pre-Equipo', hours: null, name: 'Pre-Equipo' });
+  assert.equal(serviceKind('Intramural 22 de Marzo').target, 'evento');
+  assert.deepEqual(serviceKind('Vestuario Festival de Navidad 2026'), { target: 'producto', category: 'indumentaria' });
+  assert.equal(serviceKind('RECARGO 5%').target, 'otro'); assert.equal(serviceKind('ANUALIDAD').target, 'anualidad');
+  assert.deepEqual(serviceKind('8 Boletos festival de navidad 2026'), { target: 'producto', category: 'evento' });
+});
