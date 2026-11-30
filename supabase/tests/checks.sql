@@ -1128,3 +1128,23 @@ begin
   reset role;
   raise notice 'OK: importar caja EVO';
 end $$;
+
+-- 0055: ligar ventas a un evento después
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        ev uuid; ln uuid; ok boolean;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  insert into public.events (company_id, name, date) values (vin, 'Intramural prueba', '2026-09-27') returning id into ev;
+  select l.id into ln from public.sale_lines l join public.sales s on s.id = l.sale_id where s.evo_sale_id = '21961';
+  if public.set_lines_event(array[ln], ev) <> 1 then raise exception 'no ligó'; end if;
+  if (select event_id from public.sale_lines where id = ln) <> ev then raise exception 'evento'; end if;
+  begin update public.sale_lines set amount_cents = 1 where id = ln; exception when others then null; end;
+  reset role;
+  if (select amount_cents from public.sale_lines where id = ln) = 1 then raise exception 'se pudo editar el monto'; end if;
+  ok := false; begin perform set_config('app.line_event', 'on', true); update public.sale_lines set amount_cents = 1 where id = ln; exception when others then ok := true; end;
+  if not ok then raise exception 'con la bandera se pudo editar el monto'; end if;
+  raise notice 'OK: ligar ventas a evento';
+end $$;

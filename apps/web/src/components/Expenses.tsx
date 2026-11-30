@@ -279,6 +279,7 @@ function Events({ co, events, cats, onChanged }: { co: string; events: Ev[]; cat
   }
   async function close(e: Ev) { await supabase.from('events').update({ is_closed: !e.is_closed }).eq('id', e.id); onChanged(); }
   const [ed, setEd] = useState<{ id: string; name: string; date: string; end_date: string; notes: string } | null>(null);
+  const [linking, setLinking] = useState<string | null>(null);
   async function saveEdit(ev: React.FormEvent) {
     ev.preventDefault(); if (!ed) return; setMsg(null);
     if (ed.end_date && ed.date && ed.end_date < ed.date) return setMsg('La fecha final no puede ser antes de la inicial.');
@@ -292,7 +293,9 @@ function Events({ co, events, cats, onChanged }: { co: string; events: Ev[]; cat
         <div key={e.id} className={`space-y-2 rounded-2xl bg-white p-4 shadow-sm ${e.is_closed ? 'opacity-70' : ''}`}>
           <div className="flex items-start gap-2"><div><b>🎪 {e.name}</b><p className="text-xs text-slate-500">{e.date ?? 'sin fecha'}{e.end_date ? ` a ${e.end_date}` : ''}{e.is_closed ? ' · cerrado' : ''}</p></div>
             {canEdit && <span className="ml-auto space-x-3 text-xs"><button className="text-brand" onClick={() => setEd({ id: e.id, name: e.name, date: e.date ?? '', end_date: e.end_date ?? '', notes: e.notes ?? '' })}>Editar</button>
+              <button className="text-brand" onClick={() => setLinking(linking === e.id ? null : e.id)}>Ligar ventas</button>
               <button className="text-slate-500" onClick={() => close(e)}>{e.is_closed ? 'Reabrir' : 'Cerrar evento'}</button></span>}</div>
+          {linking === e.id && <LinkSales co={co} ev={e} events={events} onDone={() => { onChanged(); }} />}
           {ed?.id === e.id && <form onSubmit={saveEdit} className="grid gap-2 rounded-xl border p-2 sm:grid-cols-3">
             <label className="text-xs sm:col-span-3">Nombre<input required className={`${field} block w-full`} value={ed.name} onChange={x => setEd({ ...ed, name: x.target.value })} /></label>
             <label className="text-xs">Fecha<input type="date" className={`${field} block w-full`} value={ed.date} onChange={x => setEd({ ...ed, date: x.target.value })} /></label>
@@ -316,7 +319,59 @@ function Events({ co, events, cats, onChanged }: { co: string; events: Ev[]; cat
         <label className="grow text-xs">Notas<input className={`${field} block w-full`} value={f.notes} onChange={e => setF({ ...f, notes: e.target.value })} /></label>
         <button className={btn}>Crear</button></form>}
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
-      <p className="text-xs text-slate-500">Los ingresos son lo cobrado en Caja con el evento elegido (en "Otro concepto"); los gastos, los registrados ligados al evento.</p>
+      <p className="text-xs text-slate-500">Los ingresos son las ventas ligadas al evento: las de Caja con el evento elegido, las importadas de EVO, o las que ligues después con "Ligar ventas". Los gastos, los registrados ligados al evento.</p>
+    </div>
+  );
+}
+
+// Ligar (o quitar) ventas ya cobradas o importadas a un evento
+function LinkSales({ co, ev, events, onDone }: { co: string; ev: Ev; events: Ev[]; onDone: () => void }) {
+  interface L { id: string; description: string; amount_cents: number; event_id: string | null; sales: { sold_on: string; customer_name: string | null; folio: number; students: { full_name: string } | null } }
+  const back = (d: string, n: number) => new Date(Date.parse(d + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+  const base = ev.date ?? todayMx();
+  const [q, setQ] = useState(ev.name.split(' ')[0]); const [from, setFrom] = useState(back(base, -90)); const [to, setTo] = useState(back(ev.end_date ?? base, 45));
+  const [only, setOnly] = useState(true); const [rows, setRows] = useState<L[]>([]); const [sel, setSel] = useState<Set<string>>(new Set()); const [msg, setMsg] = useState<string | null>(null);
+  const search = useCallback(async () => {
+    setMsg(null); setSel(new Set());
+    let r = supabase.from('sale_lines').select('id,description,amount_cents,event_id,sales!inner(company_id,cancelled_at,sold_on,customer_name,folio,students(full_name))')
+      .eq('sales.company_id', co).is('sales.cancelled_at', null).gte('sales.sold_on', from).lte('sales.sold_on', to).order('id').limit(500);
+    if (q.trim()) r = r.ilike('description', `%${q.trim()}%`);
+    if (only) r = r.or(`event_id.is.null,event_id.eq.${ev.id}`);
+    const { data, error } = await r; if (error) return setMsg(error.message);
+    setRows(((data as unknown as L[]) ?? []).sort((a, b) => a.sales.sold_on.localeCompare(b.sales.sold_on)));
+  }, [co, q, from, to, only, ev.id]);
+  useEffect(() => { search(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  async function apply(target: string | null) {
+    const ids = [...sel]; if (!ids.length) return;
+    const { data, error } = await supabase.rpc('set_lines_event', { p_lines: ids, p_event: target });
+    if (error) return setMsg(error.message); setMsg(`${data} ventas ${target ? 'ligadas' : 'quitadas'}.`); search(); onDone();
+  }
+  const toggle = (id: string) => setSel(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const selTotal = rows.filter(r => sel.has(r.id)).reduce((n, r) => n + Number(r.amount_cents), 0);
+  return (
+    <div className="space-y-2 rounded-xl border p-2 text-sm">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-xs">Concepto contiene<input className={`${field} block w-48`} value={q} onChange={e => setQ(e.target.value)} /></label>
+        <label className="text-xs">Del<input type="date" className={`${field} block`} value={from} onChange={e => setFrom(e.target.value)} /></label>
+        <label className="text-xs">Al<input type="date" className={`${field} block`} value={to} onChange={e => setTo(e.target.value)} /></label>
+        <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={only} onChange={e => setOnly(e.target.checked)} />Solo sin evento o de este</label>
+        <button className="rounded-xl border px-3 py-2 text-xs" onClick={search}>Buscar</button>
+      </div>
+      <div className="max-h-72 overflow-y-auto">
+        <label className="flex items-center gap-2 border-b py-1 text-xs text-slate-500"><input type="checkbox" checked={rows.length > 0 && sel.size === rows.length} onChange={e => setSel(e.target.checked ? new Set(rows.map(r => r.id)) : new Set())} />Seleccionar todas ({rows.length})</label>
+        {rows.map(r => <label key={r.id} className="flex items-center gap-2 border-b py-1 text-xs last:border-0">
+          <input type="checkbox" checked={sel.has(r.id)} onChange={() => toggle(r.id)} />
+          <span className="w-20 shrink-0 text-slate-500">{r.sales.sold_on}</span>
+          <span className="flex-1">{r.sales.students?.full_name ?? r.sales.customer_name ?? `Folio ${r.sales.folio}`} · {r.description}</span>
+          {r.event_id && <span className={`rounded px-1 ${r.event_id === ev.id ? 'bg-green-100 text-green-700' : 'bg-slate-100'}`}>🎪 {events.find(x => x.id === r.event_id)?.name ?? 'otro'}</span>}
+          <span className="w-20 text-right font-medium">{money(r.amount_cents)}</span></label>)}
+        {!rows.length && <p className="py-3 text-center text-xs text-slate-400">No hay ventas con ese concepto en esas fechas.</p>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button disabled={!sel.size} className={btn} onClick={() => apply(ev.id)}>Ligar {sel.size || ''} a este evento{sel.size ? ` (${money(selTotal)})` : ''}</button>
+        <button disabled={!sel.size} className="rounded-xl border px-3 py-2 text-xs text-red-700 disabled:opacity-50" onClick={() => apply(null)}>Quitar de su evento</button>
+        {msg && <span className="text-xs text-slate-600">{msg}</span>}
+      </div>
     </div>
   );
 }
