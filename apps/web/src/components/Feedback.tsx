@@ -127,7 +127,7 @@ function Detail({ r, ups, names, canManage, onClose, onChanged }: { r: FB; ups: 
     if (error) return setMsg(error.message); if (status) setCur(status); setComment(''); setStatus(''); onChanged();
   }
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/30 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-black/30 p-4" onClick={onClose}>
       <div className="w-full max-w-2xl space-y-3 rounded-xl bg-white p-5 shadow-xl" onClick={e => e.stopPropagation()}>
         <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-2 py-0.5 text-xs ${KIND[r.kind].cls}`}>{KIND[r.kind].l}</span>
           <span className={`rounded-full px-2 py-0.5 text-xs ${STATUS[cur].cls}`}>{STATUS[cur].l}</span><span className="text-xs text-slate-500">prioridad {PRIO[r.priority].toLowerCase()}</span>

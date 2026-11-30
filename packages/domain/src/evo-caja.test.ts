@@ -98,3 +98,11 @@ test('margen después del evento', async () => {
   assert.equal(nextEvent('intramural', '2026-08-10', evs, 15)?.date, '2026-09-27');
   assert.equal(nextEvent('intramural', '2026-10-20', evs, 30)?.date, '2026-09-27');
 });
+
+test('pronto pago que EVO deja como crédito de venta no es adeudo', () => {
+  const mk = (forma: string, valor: string) => row({ 'CARGA': '29/10/2026 - 10:00', 'FORMAS DE COBRO': forma, 'FECHA DE VENTA': '29/10/2026 - 10:00', 'ID DE VENTA': '3397', 'VENTA': 'Contrato--3 Horas por Semana Gimnasia', 'VALOR': valor });
+  const r = parseEvoCaja([mk('Tarjeta de crédito', '1.914,00'), mk('Crédito de venta', '101,00')]);
+  assert.equal(r.sales[0].total_cents, 191400); assert.equal(r.sales[0].owed_cents, 0); assert.equal(r.sales[0].early_discount_cents, 10100);
+  const debt = parseEvoCaja([mk('Tarjeta de crédito', '416,00'), mk('Crédito de venta', '1.599,00')]);
+  assert.equal(debt.sales[0].owed_cents, 159900); assert.equal(debt.sales[0].early_discount_cents, 0);
+});

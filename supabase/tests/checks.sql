@@ -1148,3 +1148,30 @@ begin
   if not ok then raise exception 'con la bandera se pudo editar el monto'; end if;
   raise notice 'OK: ligar ventas a evento';
 end $$;
+
+-- 0056: pronto pago de EVO como descuento
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        res jsonb; sid uuid;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  perform public.import_evo_sales(vin, '[{"evo_sale_id":"3397","client_id":"900","client_name":"emma","sold_at":"2026-10-29T10:00:00-06:00","seller":"",
+     "description":"3 Horas por Semana Gimnasia","kind":"contrato","month":"2026-10-01","months":["2026-10-01"],"total_cents":201500,
+     "payments":[{"ref":"x","paid_at":"2026-10-29T10:00:00-06:00","method":"Tarjeta de crédito","amount_cents":191400,"installment":false}]}]');
+  perform public.import_evo_sales(vin, '[{"evo_sale_id":"3398","client_id":"900","client_name":"emma","sold_at":"2026-11-02T10:00:00-06:00","seller":"",
+     "description":"3 Horas por Semana Gimnasia","kind":"contrato","month":"2026-11-01","months":["2026-11-01"],"total_cents":191400,"early_discount_cents":10100,
+     "payments":[{"ref":"x","paid_at":"2026-11-02T10:00:00-06:00","method":"Efectivo","amount_cents":191400,"installment":false}]}]');
+  select id into sid from public.sales where evo_sale_id = '3398';
+  if (select base_cents - discount_cents from public.sale_lines where sale_id = sid) <> 191400 or (select discount_cents from public.sale_lines where sale_id = sid) <> 10100 then raise exception 'import con pronto pago'; end if;
+  res := public.evo_early_discount(vin);
+  if (res->>'sales')::int <> 1 or (res->>'cents')::int <> 10100 then raise exception 'dry: %', res; end if;
+  res := public.evo_early_discount(vin, array[500], true);
+  select id into sid from public.sales where evo_sale_id = '3397';
+  if (select balance_cents from public.sale_balances where sale_id = sid) <> 0 or (select total_cents from public.sales where id = sid) <> 191400
+     or (select amount_cents from public.sale_lines where sale_id = sid) <> 191400 then raise exception 'apply'; end if;
+  if (public.evo_early_discount(vin)->>'sales')::int <> 0 then raise exception 'otra vez'; end if;
+  reset role;
+  raise notice 'OK: pronto pago EVO';
+end $$;

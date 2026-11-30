@@ -381,7 +381,7 @@ function ScheduleForm({ existing, companyId, scheds, depts, groups, emps, onClos
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <div className="fixed inset-0 z-30 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
+    <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-black/40 p-4">
       <div className="w-full max-w-2xl space-y-4 rounded-2xl bg-white p-5 shadow-xl">
         <div className="flex items-center justify-between"><h3 className="text-lg font-semibold">{title}</h3>
           <button onClick={onClose} aria-label="Cerrar" className="text-xl">×</button></div>

@@ -36,7 +36,7 @@ alter table public.evo_concepts add column if not exists event_auto text;
 --            month (yyyy-mm-01), total_cents, event_id (opcional, por venta), payments: [{ ref, paid_at, method, amount_cents, installment }] }]
 create or replace function public.import_evo_sales(p_company uuid, p_rows jsonb)
 returns jsonb language plpgsql security definer set search_path = public, app as $$
-declare r jsonb; p jsonb; st uuid; sale uuid; fol int; c public.evo_concepts; sub uuid; pm uuid; lkind text; mon date; nm int; k int; tot bigint; part bigint;
+declare r jsonb; p jsonb; st uuid; sale uuid; fol int; c public.evo_concepts; sub uuid; pm uuid; lkind text; mon date; nm int; k int; tot bigint; part bigint; early bigint;
         n_sales int := 0; n_new_students int := 0; n_pays int := 0; n_skip int := 0; warns text[] := '{}'; ex public.sales; me text := app.author_name(auth.uid());
 begin
   if not (app.has_perm('cashbox','configure',p_company) or app.has_perm('billing','configure',p_company)) then
@@ -80,9 +80,12 @@ begin
              where s.student_id = st and s.cancelled_at is null and s.start_month <= mon and (s.end_month is null or s.end_month >= mon)
              order by (s.plan_id = c.plan_id) desc nulls last limit 1;
           end if;
-          insert into public.sale_lines (sale_id, kind, student_id, subscription_id, month, description, base_cents, amount_cents, detail)
-          values (sale, 'mensualidad', st, sub, mon, r->>'description' || case when nm > 1 then format(' (%s de %s)', k + 1, nm) else '' end, part, part,
-                  jsonb_strip_nulls(jsonb_build_object('evo', true, 'plan_id', c.plan_id, 'con_descuento', case when (r->>'discount')::boolean then true end)));
+          -- el pronto pago que EVO dejó como "crédito de venta" se registra como descuento (en el primer mes)
+          early := case when k = 0 then coalesce((r->>'early_discount_cents')::bigint, 0) else 0 end;
+          insert into public.sale_lines (sale_id, kind, student_id, subscription_id, month, description, base_cents, discount_cents, amount_cents, detail)
+          values (sale, 'mensualidad', st, sub, mon, r->>'description' || case when nm > 1 then format(' (%s de %s)', k + 1, nm) else '' end, part + early, early, part,
+                  jsonb_strip_nulls(jsonb_build_object('evo', true, 'plan_id', c.plan_id, 'con_descuento', case when (r->>'discount')::boolean then true end,
+                                                       'pronto_pago_evo', case when early > 0 then true end)));
         end loop;
       else
         insert into public.sale_lines (sale_id, kind, student_id, month, product_id, year, qty, description, base_cents, amount_cents, detail, event_id)

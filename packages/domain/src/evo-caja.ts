@@ -13,6 +13,7 @@ export interface EvoPayment { ref: string; paid_at: string; method: string; amou
 export interface EvoSale {
   evo_sale_id: string; client_id: string; client_name: string; sold_at: string; seller: string;
   description: string; qty: number; kind: 'contrato' | 'servicio'; month: string;
+  early_discount_cents: number;   // pronto pago que EVO dejó como "crédito de venta" (no es adeudo)
   months: string[];          // contratos: un mes por cada contrato de la venta (pagos adelantados de varios meses)
   discount: boolean;         // trae renglón de descuento (pronto pago u otro)
   total_cents: number; paid_cents: number; owed_cents: number; payments: EvoPayment[];
@@ -54,7 +55,12 @@ export function evoMethod(v: unknown): string {
   return s;
 }
 
-export function parseEvoCaja(rows: Row[]): EvoCaja {
+/** En EVO el pronto pago de un contrato queda a veces como "Crédito de venta" por el 5 % del total:
+ *  si lo que falta es ese porcentaje (±$1) se toma como descuento, no como adeudo. */
+export const isEarlyDiscount = (total: number, owed: number, bps: readonly number[]) => owed > 0 && bps.some(b => Math.abs(owed - Math.round((total * b) / 10000)) <= 100);
+
+export function parseEvoCaja(rows: Row[], opts: { earlyBps?: readonly number[] } = {}): EvoCaja {
+  const earlyBps = opts.earlyBps ?? [500];
   const warnings: string[] = []; let skipped = 0;
   const groups = new Map<string, Row[]>();
   for (const r of rows) {
@@ -79,6 +85,9 @@ export function parseEvoCaja(rows: Row[]): EvoCaja {
     const paid = money.reduce((n, r) => n + evoMoney(r['VALOR']), 0);
     let total = owedAtSale ? owedAtSale + atSale : all;
     if (paid > total) { warnings.push(`Venta ${id}: lo cobrado (${paid / 100}) es más que el total calculado (${total / 100}); se toma lo cobrado.`); total = paid; }
+    const c0 = concepts[0];
+    const early = c0?.kind === 'contrato' && paid > 0 && isEarlyDiscount(total, total - paid, earlyBps) ? total - paid : 0;
+    total -= early;
     const soldAt = evoStamp(first['FECHA DE VENTA']) ?? evoStamp(first['CARGA']) ?? '';
     const seen = new Map<string, number>();
     const payments = money.map(r => {
@@ -91,7 +100,7 @@ export function parseEvoCaja(rows: Row[]): EvoCaja {
     sales.push({ evo_sale_id: id, client_id: txt(first['ID CLIENTE']), client_name: txt(first['NOMBRE']), sold_at: soldAt, seller: txt(first['EMPLEADO']),
       description: names[0] || '(sin concepto)', qty: pieces, kind: c.kind, month: `${soldAt.slice(0, 7)}-01`,   // mes de la venta (EVO genera el contrato de cada mes)
       months: c.kind === 'contrato' ? Array.from({ length: pieces }, (_, k) => addMonth(soldAt.slice(0, 7), k)) : [], discount: concepts.some(x => x.discount),
-      total_cents: total, paid_cents: paid, owed_cents: total - paid, payments });
+      total_cents: total, paid_cents: paid, owed_cents: total - paid, early_discount_cents: early, payments });
   }
   sales.sort((a, b) => a.sold_at.localeCompare(b.sold_at));
   const dates = sales.map(s => s.sold_at.slice(0, 10)).filter(Boolean);

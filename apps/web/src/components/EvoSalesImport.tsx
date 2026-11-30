@@ -40,7 +40,14 @@ export default function EvoSalesImport({ co }: { co: string }) {
   const [rep, setRep] = useState<EvoCaja | null>(null); const [file, setFile] = useState(''); const [msg, setMsg] = useState<string | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]); const [prods, setProds] = useState<Prod[]>([]); const [events, setEvents] = useState<Ev[]>([]);
   const [map, setMap] = useState<Record<string, Map_>>({}); const [known, setKnown] = useState<Set<string>>(new Set());
-  const [grace, setGrace] = useState(30);   // días después del evento que todavía cuentan para él
+  const [grace, setGrace] = useState(30);
+  const [fix, setFix] = useState<{ sales: number; cents: number; applied: boolean } | null>(null);
+  async function earlyFix(apply: boolean) {
+    setMsg(null);
+    if (apply && fix && !confirm(`Se convertirán ${fix.sales} adeudos de ${money(fix.cents)} en descuento de pronto pago (5 %). Queda en el historial de cada venta. ¿Continuar?`)) return;
+    const { data, error } = await supabase.rpc('evo_early_discount', { p_company: co, p_bps: [500], p_apply: apply });
+    if (error) return setMsg(error.message); setFix(data as typeof fix);
+  }   // días después del evento que todavía cuentan para él
   const [busy, setBusy] = useState<string | null>(null); const [result, setResult] = useState<{ sales: number; new_students: number; payments: number; skipped: number; warnings: string[] } | null>(null);
   useEffect(() => {
     Promise.all([supabase.from('plans').select('id,discipline,name,hours_per_week').eq('company_id', co).order('discipline').order('name'),
@@ -172,7 +179,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
     const B = 150;
     for (let i = 0; i < rep.sales.length; i += B) {
       setBusy(`Importando ${Math.min(i + B, rep.sales.length)} de ${rep.sales.length}…`);
-      const batch = rep.sales.slice(i, i + B).map(full => { const { paid_cents: _p, owed_cents: _o, ...s } = full; return { ...s, event_id: evFor(full) }; });
+      const batch = rep.sales.slice(i, i + B).map(full => { const { paid_cents: _p, owed_cents: _o, ...s } = full; return { ...s, event_id: evFor(full) }; });   // early_discount_cents va incluido
       const { data, error } = await supabase.rpc('import_evo_sales', { p_company: co, p_rows: batch });
       if (error) { setBusy(null); setResult(acc); return setMsg(`Se detuvo en la venta ${i + 1}: ${error.message}. Lo anterior ya quedó guardado; puedes volver a subir el archivo y seguirá donde se quedó.`); }
       const d = data as typeof acc; acc.sales += d.sales; acc.new_students += d.new_students; acc.payments += d.payments; acc.skipped += d.skipped; acc.warnings.push(...d.warnings);
@@ -191,7 +198,15 @@ export default function EvoSalesImport({ co }: { co: string }) {
           <li>Cada venta se liga a la alumna por su <b>código de EVO</b>; si no existe, se crea su cuenta (sin plan). Al importar después una lista de EVO, cae en la misma cuenta.</li>
           <li>"Crédito de venta" y "Saldo deudor" quedan como <b>adeudo</b>; aparecen en Adeudos y en el estado de cuenta.</li>
           <li>Los cobros cuentan en el día en que se hicieron (reportes y flujo de ese mes), no en la caja de hoy.</li>
+          <li>EVO deja el <b>5 % de pronto pago</b> de una mensualidad como "Crédito de venta": eso se toma como descuento, no como adeudo.</li>
         </ul>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
+          <span>¿Ya importaste antes y te salen adeudos de pronto pago (5 % de la mensualidad)?</span>
+          {!fix && <button className="rounded-lg border border-amber-400 px-2 py-1" onClick={() => earlyFix(false)}>Revisar ventas importadas</button>}
+          {fix && !fix.applied && (fix.sales ? <><b>{fix.sales} ventas · {money(fix.cents)}</b><button className="rounded-lg bg-amber-600 px-2 py-1 text-white" onClick={() => earlyFix(true)}>Convertir en descuento</button></>
+            : <b>No hay ninguna.</b>)}
+          {fix?.applied && <b>Listo: {fix.sales} ventas corregidas ({money(fix.cents)}).</b>}
+        </div>
       </div>
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
       {rep && tot && <>
@@ -200,7 +215,8 @@ export default function EvoSalesImport({ co }: { co: string }) {
           <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Vendido</p><p className="text-xl font-semibold">{money(tot.total)}</p></div>
           <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Cobrado (entró)</p><p className="text-xl font-semibold text-green-700">{money(tot.paid)}</p>
             <p className="text-xs text-slate-500">{Object.entries(byMethod).map(([k, v]) => `${k} ${money(v)}`).join(' · ')}</p></div>
-          <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Adeudo</p><p className="text-xl font-semibold text-red-700">{money(tot.owed)}</p></div>
+          <div className="rounded-2xl bg-white p-3 shadow-sm"><p className="text-xs text-slate-500">Adeudo</p><p className="text-xl font-semibold text-red-700">{money(tot.owed)}</p>
+            {rep.sales.some(x => x.early_discount_cents) && <p className="text-xs text-slate-500">sin contar {rep.sales.filter(x => x.early_discount_cents).length} pronto pagos ({money(rep.sales.reduce((n, x) => n + x.early_discount_cents, 0))}) que se toman como descuento</p>}</div>
         </div>
         <div className="rounded-2xl bg-white p-4 shadow-sm">
           <h4 className="mb-1 text-sm font-semibold">¿A qué corresponde cada concepto de EVO?</h4>

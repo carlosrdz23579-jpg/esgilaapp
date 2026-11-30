@@ -9,7 +9,7 @@ export function Modal({ title, onClose, children, wide }: { title: React.ReactNo
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/40 p-4 print:static print:bg-white" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-black/40 p-4 print:static print:bg-white" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`w-full ${wide ? 'max-w-5xl' : 'max-w-2xl'} space-y-4 rounded-2xl bg-white p-5 shadow-xl`}>
         <div className="flex items-center justify-between gap-3"><h3 className="text-lg font-semibold">{title}</h3>
           <button onClick={onClose} aria-label="Cerrar" className="text-2xl leading-none text-slate-500 hover:text-slate-800">×</button></div>
