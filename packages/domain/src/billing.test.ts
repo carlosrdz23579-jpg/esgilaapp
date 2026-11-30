@@ -97,3 +97,21 @@ test('hermanos, pronto pago y recargo van sobre el precio normal', () => {
   const e = monthlyCharge({ price: 201500, month: '2026-12', payDate: '2026-11-30', sibling: false, adjustments: adj });
   assert.deepEqual([e.early, e.total], [-10075, 141425]);
 });
+
+test('mes parcial: precio por clase más recargo según cuántas clases', async () => {
+  const { partialMonth, classDates } = await import('./billing.ts');
+  // noviembre 2026, martes y jueves: 3,5,10,12,17,19,24,26 = 8 clases
+  assert.equal(classDates('2026-11', [2, 4]).length, 8);
+  const p3 = partialMonth({ price: 149500, month: '2026-11', weekdays: [2, 4], from: '2026-11-18' });   // 19, 24, 26 = 3 clases
+  assert.equal(p3.classes, 3); assert.equal(p3.base, 56063); assert.equal(p3.surchargeBps, 1500); assert.equal(p3.total, 64500);   // 560.63 + 15 % = 644.72 → $645
+  const p1 = partialMonth({ price: 149500, month: '2026-11', weekdays: [2, 4], from: '2026-11-25' });   // 26 = 1 clase
+  assert.equal(p1.classes, 1); assert.equal(p1.surchargeBps, 2000);
+  const p6 = partialMonth({ price: 149500, month: '2026-11', weekdays: [2, 4], from: '2026-11-06' });   // 6 clases
+  assert.equal(p6.surchargeBps, 1000);
+  const p7 = partialMonth({ price: 149500, month: '2026-11', weekdays: [2, 4], from: '2026-11-04' });   // 7 clases: sin recargo
+  assert.equal(p7.surchargeBps, 0); assert.equal(p7.total, 130800);
+  assert.equal(partialMonth({ price: 149500, month: '2026-11', weekdays: [2, 4], from: '2026-11-01' }).full, true);
+  // lun a jue, 3 semanas: nunca más que el mes completo
+  const big = partialMonth({ price: 100000, month: '2026-11', weekdays: [1, 2, 3, 4], from: '2026-11-09' });
+  assert.ok(big.total <= 100000);
+});

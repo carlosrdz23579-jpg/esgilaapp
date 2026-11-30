@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { monthlyCharge, siblingTargets, DEFAULT_RULES, type BillingRules, type Adjustment, type ChargeBreakdown } from '@domain/billing';
+import { monthlyCharge, siblingTargets, DEFAULT_RULES, DEFAULT_PARTIAL_TIERS, type BillingRules, type Adjustment, type ChargeBreakdown, type PartialTier } from '@domain/billing';
 
 /** Lo que debe cada alumna HOY: mensualidades pendientes (con beca, hermanos, pronto pago o recargo
  *  según la fecha), cambios de plan con diferencia y anualidad. Todo calculado con las reglas de la sucursal. */
@@ -8,6 +8,7 @@ export interface OwedItem {
   key: string; kind: 'mensualidad' | 'cambio_plan' | 'anualidad'; studentId: string; subscriptionId?: string; month?: string; year?: number;
   description: string; base: number; discount: number; surcharge: number; amount: number; detail: Record<string, unknown>;
   overdue: boolean; future: boolean; breakdown?: ChargeBreakdown;
+  weekdays?: number[];   // días de clase de la alumna en ese plan (para mes parcial)
 }
 const TZ = 'America/Mexico_City';
 export const todayMx = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
@@ -18,19 +19,19 @@ export const monthName = (ym: string) => `${MONTHS[+ym.slice(5, 7) - 1]} ${ym.sl
 interface Sub { id: string; company_id: string; plan_id: string; student_id: string | null; start_month: string; end_month: string | null; replaces_id: string | null }
 interface Adj { subscription_id: string; kind: 'beca' | 'descuento'; label: string; mode: 'pct' | 'monto'; value: number; from_month: string; to_month: string | null; id: string }
 
-export async function loadRules(company: string): Promise<{ rules: BillingRules; chargeFrom: string }> {
+export async function loadRules(company: string): Promise<{ rules: BillingRules; chargeFrom: string; partialTiers: PartialTier[] }> {
   const { data } = await supabase.from('billing_rules').select('*').eq('company_id', company).maybeSingle();
-  if (!data) return { rules: DEFAULT_RULES, chargeFrom: todayMx().slice(0, 7) };
+  if (!data) return { rules: DEFAULT_RULES, chargeFrom: todayMx().slice(0, 7), partialTiers: DEFAULT_PARTIAL_TIERS };
   return { rules: { earlyBps: data.early_bps, siblingBps: data.sibling_bps, dueDay: data.due_day,
     surcharges: [{ fromDay: data.surcharge1_day, bps: data.surcharge1_bps }, { fromDay: data.surcharge2_day, bps: data.surcharge2_bps }] },
-    chargeFrom: (data.charge_from ?? todayMx()).slice(0, 7) };
+    chargeFrom: (data.charge_from ?? todayMx()).slice(0, 7), partialTiers: (data.partial_tiers as PartialTier[] | null) ?? DEFAULT_PARTIAL_TIERS };
 }
 
 /** Calcula adeudos de un grupo de alumnas (una familia o toda la sucursal). */
-export async function computeOwed(o: { company: string; studentIds: string[]; payDate?: string; includeNext?: boolean }): Promise<{ items: OwedItem[]; error?: string }> {
+export async function computeOwed(o: { company: string; studentIds: string[]; payDate?: string; includeNext?: boolean }): Promise<{ items: OwedItem[]; error?: string; partialTiers?: PartialTier[] }> {
   const payDate = o.payDate ?? todayMx(); const cur = payDate.slice(0, 7);
   if (!o.studentIds.length) return { items: [] };
-  const { rules, chargeFrom } = await loadRules(o.company);
+  const { rules, chargeFrom, partialTiers } = await loadRules(o.company);
   // alumnas, familias (para hermanos, aunque estén en otra sucursal) y planes
   const st = await supabase.from('students').select('id,full_name,family_id').in('id', o.studentIds);
   const fams = [...new Set((st.data ?? []).map(x => x.family_id).filter(Boolean))] as string[];
@@ -41,11 +42,16 @@ export async function computeOwed(o: { company: string; studentIds: string[]; pa
   if (subsR.error) return { items: [], error: subsR.error.message };
   const subs = (subsR.data as Sub[]) ?? [];
   const subIds = subs.map(s => s.id);
-  const [adjR, skipR, paidR, plansR] = subIds.length ? await Promise.all([
+  const [adjR, skipR, paidR, plansR, pauseR, memR] = subIds.length ? await Promise.all([
     supabase.from('subscription_adjustments').select('*').in('subscription_id', subIds).is('cancelled_at', null),
     supabase.from('adjustment_skips').select('adjustment_id,month'),
     supabase.from('paid_months').select('subscription_id,month,amount_cents').in('subscription_id', subIds),
-    supabase.from('plans').select('id,discipline,name').in('id', [...new Set(subs.map(s => s.plan_id))])]) : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }];
+    supabase.from('plans').select('id,discipline,name').in('id', [...new Set(subs.map(s => s.plan_id))]),
+    supabase.from('subscription_pauses').select('subscription_id,month').in('subscription_id', subIds).is('cancelled_at', null),
+    supabase.from('subscription_members').select('subscription_id,student_id,weekdays').in('subscription_id', subIds)]) : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }];
+  const pauses = (pauseR.data ?? []) as { subscription_id: string; month: string }[];
+  const members = (memR.data ?? []) as { subscription_id: string; student_id: string; weekdays: number[] }[];
+  const daysOf = (subId: string, stu: string) => [...new Set(members.filter(m => m.subscription_id === subId && m.student_id === stu).flatMap(m => m.weekdays ?? []))].sort();
   const adjs = (adjR.data as Adj[]) ?? []; const skips = (skipR.data ?? []) as { adjustment_id: string; month: string }[];
   const paid = (paidR.data ?? []) as { subscription_id: string; month: string; amount_cents: number }[];
   const plans = new Map(((plansR.data ?? []) as { id: string; discipline: string; name: string }[]).map(p => [p.id, p]));
@@ -68,6 +74,7 @@ export async function computeOwed(o: { company: string; studentIds: string[]; pa
       const replacedBy = subs.find(x => x.replaces_id === s.id && active(x, ym));
       if (replacedBy) continue;                                    // ese mes lo cubre el plan nuevo
       if (paidOf(s.id, ym)) continue;
+      if (pauses.some(z => z.subscription_id === s.id && z.month.slice(0, 7) === ym)) continue;   // suspendido ese mes (ausencia)
       const p = await price(s.plan_id, ym); if (p === null) continue;
       // hermanos de ese mes (todas las sucursales); las becadas no cuentan
       const famId = everyone.get(s.student_id!)?.family_id ?? null;
@@ -89,7 +96,7 @@ export async function computeOwed(o: { company: string; studentIds: string[]; pa
       }
       items.push({ key: `${s.id}|${ym}`, kind: 'mensualidad', studentId: s.student_id!, subscriptionId: s.id, month: `${ym}-01`,
         description: `Mensualidad ${monthName(ym)} · ${who} · ${detail.plan}`, base: p, discount, surcharge: c.surcharge, amount: c.total, detail, breakdown: c,
-        overdue: ym < cur, future: ym > cur });
+        overdue: ym < cur, future: ym > cur, weekdays: daysOf(s.id, s.student_id!) });
     }
   }
   // anualidad del ciclo escolar (agosto a julio). Las que ya estaban antes de empezar a cobrar en este
@@ -110,5 +117,5 @@ export async function computeOwed(o: { company: string; studentIds: string[]; pa
         base: amt, discount: 0, surcharge: 0, amount: amt, detail: {}, overdue: false, future: false });
     }
   }
-  return { items };
+  return { items, partialTiers };
 }

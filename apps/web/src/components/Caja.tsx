@@ -4,6 +4,7 @@ import { useAuth } from '../lib/auth';
 import { usePersisted } from '../lib/usePersisted';
 import { formatMXN } from '../lib/money';
 import { computeOwed, todayMx, monthName, type OwedItem } from '../lib/owed';
+import { partialMonth, DEFAULT_PARTIAL_TIERS, type PartialTier } from '@domain/billing';
 import { toCents } from './Billing';
 import { Photo } from './StudentProfile';
 import { ModuleTabs } from './ui';
@@ -80,7 +81,10 @@ export default function Caja() {
 function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
   const [students, setStudents] = useState<Stu[]>([]); const [q, setQ] = useState(''); const [who, setWho] = useState<Stu | null>(null);
   const [counter, setCounter] = useState(false); const [customer, setCustomer] = useState('');
-  const [owed, setOwed] = useState<OwedItem[]>([]); const [sel, setSel] = useState<Set<string>>(new Set()); const [next, setNext] = useState(false);
+  const [rawOwed, setOwed] = useState<OwedItem[]>([]); const [sel, setSel] = useState<Set<string>>(new Set()); const [next, setNext] = useState(false);
+  const [partial, setPartial] = useState<Record<string, string>>({}); const [tiers, setTiers] = useState<PartialTier[]>(DEFAULT_PARTIAL_TIERS);
+  // mes parcial: se cobra por clase desde la fecha elegida, más el recargo según cuántas clases
+  const owed = useMemo(() => rawOwed.map(i => partial[i.key] ? applyPartial(i, partial[i.key], tiers) : i), [rawOwed, partial, tiers]);
   const [family, setFamily] = useState<Stu[]>([]); const [credit, setCredit] = useState(0);
   const [products, setProducts] = useState<Prod[]>([]); const [cart, setCart] = useState<{ p: Prod; qty: number }[]>([]);
   const [extra, setExtra] = useState({ description: '', amount: '', event_id: '' }); const [others, setOthers] = useState<{ description: string; amount: number; event_id: string }[]>([]);
@@ -107,7 +111,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
     setFamily(fam);
     const r = await computeOwed({ company: co, studentIds: fam.map(x => x.id), includeNext });
     if (r.error) setMsg(r.error);
-    setOwed(r.items); setSel(new Set(r.items.filter(i => !i.future).map(i => i.key)));
+    setOwed(r.items); setSel(new Set(r.items.filter(i => !i.future).map(i => i.key))); setPartial({}); if (r.partialTiers) setTiers(r.partialTiers);
     const c = await supabase.rpc('student_credit', { p_student: st.id }); setCredit(Number(c.data ?? 0));
     const b = await supabase.from('sale_balances').select('*').in('student_id', fam.map(x => x.id)).gt('balance_cents', 0).order('sold_on');
     setBals((b.data as Bal[]) ?? []);
@@ -170,6 +174,14 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
               <span className="flex-1">{i.description}{i.overdue && <span className="ml-1 text-xs text-red-700">vencida</span>}
                 <span className="block text-xs text-slate-500">{chargeDetail(i)}</span></span>
               <b>{money(i.amount)}</b></label>)}
+            {owed.filter(i => i.kind === 'mensualidad' && sel.has(i.key)).map(i => <div key={`p${i.key}`} className="flex flex-wrap items-center gap-2 pl-6 text-xs text-slate-600">
+              <label className="flex items-center gap-1"><input type="checkbox" checked={!!partial[i.key]} onChange={e => setPartial(p => {
+                const n = { ...p }; if (e.target.checked) { const m = i.month!.slice(0, 7); n[i.key] = todayMx().slice(0, 7) === m ? todayMx() : `${m}-01`; } else delete n[i.key]; return n; })} />
+                Mes parcial {monthName(i.month!.slice(0, 7))}</label>
+              {partial[i.key] && <>desde <input type="date" className="rounded border px-1" min={`${i.month!.slice(0, 7)}-01`} max={`${i.month!.slice(0, 7)}-31`} value={partial[i.key]}
+                onChange={e => setPartial(p => ({ ...p, [i.key]: e.target.value }))} />
+                {!rawOwed.find(r => r.key === i.key)?.weekdays?.length && <span className="text-amber-700">sin días de clase en su plan: asígnale grupo y días</span>}</>}
+            </div>)}
           </div>}
 
           {bals.length > 0 && <div className="space-y-1"><h4 className="text-sm font-semibold">Recibos con saldo pendiente</h4>
@@ -241,7 +253,21 @@ function Installment({ b, methods, credit, who, onDone, onOpen }: { b: Bal; meth
   );
 }
 
+function applyPartial(i: OwedItem, from: string, tiers: readonly PartialTier[]): OwedItem {
+  const d = i.detail as { adjustments?: { amount: number }[] };
+  if (i.kind !== 'mensualidad' || !i.weekdays?.length) return i;
+  const price = i.base + (d.adjustments ?? []).reduce((n, a) => n + a.amount, 0);   // con beca o descuento, sin pronto pago, hermanos ni recargo
+  const pm = partialMonth({ price, month: i.month!.slice(0, 7), weekdays: i.weekdays, from, tiers });
+  if (pm.full) return i;   // le tocan todas las clases: mes completo normal (con sus descuentos)
+  const up = pm.total - pm.base;   // recargo (o redondeo a pesos)
+  return { ...i, description: `${i.description} · parcial: ${pm.classes} de ${pm.classesInMonth} clases`, base: pm.base, discount: up < 0 ? -up : 0, surcharge: up > 0 ? up : 0,
+    amount: pm.total, detail: { ...i.detail, parcial: { from, ...pm } } };
+}
+
 function chargeDetail(i: OwedItem) {
+  const pd = (i.detail as { parcial?: { from: string; classes: number; classesInMonth: number; perClass: number; base: number; surchargeBps: number; full: boolean } }).parcial;
+  if (pd) return pd.full ? `Mes completo desde ${pd.from}: ${pd.classesInMonth} clases` :
+    `Desde ${pd.from}: ${pd.classes} de ${pd.classesInMonth} clases × ${money(pd.perClass)} = ${money(pd.base)}${pd.surchargeBps ? ` + ${pd.surchargeBps / 100} % por ${pd.classes} clase${pd.classes > 1 ? 's' : ''}` : ''}`;
   const d = i.detail as { adjustments?: { label: string; amount: number }[]; sibling?: number; early?: number; surchargeBps?: number; becaLost?: boolean; paidBefore?: number };
   if (i.kind === 'cambio_plan') return `Diferencia contra lo ya pagado (${money(Number(d.paidBefore ?? 0))})`;
   if (i.kind === 'anualidad') return 'Anualidad del ciclo escolar';

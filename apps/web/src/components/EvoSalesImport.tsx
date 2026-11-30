@@ -41,13 +41,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
   const [plans, setPlans] = useState<Plan[]>([]); const [prods, setProds] = useState<Prod[]>([]); const [events, setEvents] = useState<Ev[]>([]);
   const [map, setMap] = useState<Record<string, Map_>>({}); const [known, setKnown] = useState<Set<string>>(new Set());
   const [grace, setGrace] = useState(30);
-  const [fix, setFix] = useState<{ sales: number; cents: number; applied: boolean } | null>(null);
-  async function earlyFix(apply: boolean) {
-    setMsg(null);
-    if (apply && fix && !confirm(`Se convertirán ${fix.sales} adeudos de ${money(fix.cents)} en descuento de pronto pago (5 %). Queda en el historial de cada venta. ¿Continuar?`)) return;
-    const { data, error } = await supabase.rpc('evo_early_discount', { p_company: co, p_bps: [500], p_apply: apply });
-    if (error) return setMsg(error.message); setFix(data as typeof fix);
-  }   // días después del evento que todavía cuentan para él
+  // (el margen de arriba: días después del evento que todavía cuentan para él)
   const [busy, setBusy] = useState<string | null>(null); const [result, setResult] = useState<{ sales: number; new_students: number; payments: number; skipped: number; warnings: string[] } | null>(null);
   useEffect(() => {
     Promise.all([supabase.from('plans').select('id,discipline,name,hours_per_week').eq('company_id', co).order('discipline').order('name'),
@@ -200,13 +194,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
           <li>Los cobros cuentan en el día en que se hicieron (reportes y flujo de ese mes), no en la caja de hoy.</li>
           <li>EVO deja el <b>5 % de pronto pago</b> de una mensualidad como "Crédito de venta": eso se toma como descuento, no como adeudo.</li>
         </ul>
-        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
-          <span>¿Ya importaste antes y te salen adeudos de pronto pago (5 % de la mensualidad)?</span>
-          {!fix && <button className="rounded-lg border border-amber-400 px-2 py-1" onClick={() => earlyFix(false)}>Revisar ventas importadas</button>}
-          {fix && !fix.applied && (fix.sales ? <><b>{fix.sales} ventas · {money(fix.cents)}</b><button className="rounded-lg bg-amber-600 px-2 py-1 text-white" onClick={() => earlyFix(true)}>Convertir en descuento</button></>
-            : <b>No hay ninguna.</b>)}
-          {fix?.applied && <b>Listo: {fix.sales} ventas corregidas ({money(fix.cents)}).</b>}
-        </div>
+        <EvoDebtReview co={co} />
       </div>
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
       {rep && tot && <>
@@ -258,6 +246,84 @@ export default function EvoSalesImport({ co }: { co: string }) {
         <p><b>Listo.</b> {result.sales} ventas nuevas · {result.payments} cobros · {result.new_students} cuentas nuevas creadas con su código de EVO{result.skipped ? ` · ${result.skipped} cobros ya estaban` : ''}.</p>
         {result.warnings.length > 0 && <details className="text-xs text-amber-800"><summary>{result.warnings.length} avisos</summary>{result.warnings.map((w, i) => <p key={i}>{w}</p>)}</details>}
       </div>}
+    </div>
+  );
+}
+
+/** Adeudos de mensualidades importadas de EVO que en realidad no lo son: pronto pago (5 %) o mes parcial
+ *  (pagó 3 de 4 semanas, 7 de 8 clases…). Se revisan y los elegidos se convierten en descuento. */
+function EvoDebtReview({ co }: { co: string }) {
+  interface R { id: string; folio: number; sold_on: string; total_cents: number; students: { full_name: string } | null; sale_lines: { kind: string; description: string; month: string | null }[]; sale_payments: { amount_cents: number }[] }
+  interface Row { id: string; folio: number; date: string; who: string; what: string; total: number; owed: number; why: 'pronto' | 'parcial' | 'adeudo'; label: string }
+  const [rows, setRows] = useState<Row[] | null>(null); const [sel, setSel] = useState<Set<string>>(new Set()); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null);
+  const [show, setShow] = useState<'pronto' | 'parcial' | 'adeudo' | 'todo'>('todo');
+  function classify(total: number, owed: number): Pick<Row, 'why' | 'label'> {
+    if (Math.abs(owed - Math.round(total * 0.05)) <= 100) return { why: 'pronto', label: 'Pronto pago 5 %' };
+    for (const n of [4, 8, 12, 16]) for (let k = 1; k < n; k++) {
+      if (Math.abs(owed - (total * k) / n) <= 100) {
+        const paid = n - k;
+        return { why: 'parcial', label: n === 4 ? `Mes parcial: pagó ${paid} de 4 semanas` : `Mes parcial: pagó ${paid} de ${n} clases` };
+      }
+    }
+    return { why: 'adeudo', label: 'Adeudo' };
+  }
+  async function load() {
+    setMsg(null); setRows(null);
+    const out: Row[] = [];
+    for (let p = 0; ; p++) {
+      const r = await supabase.from('sales').select('id,folio,sold_on,total_cents,students(full_name),sale_lines(kind,description,month),sale_payments(amount_cents)')
+        .eq('company_id', co).not('evo_sale_id', 'is', null).is('cancelled_at', null).order('sold_on').range(p * 1000, p * 1000 + 999);
+      if (r.error) return setMsg(r.error.message);
+      for (const x of (r.data as unknown as R[]) ?? []) {
+        if (!x.sale_lines.length || x.sale_lines.some(l => l.kind !== 'mensualidad')) continue;
+        const total = Number(x.total_cents), owed = total - x.sale_payments.reduce((n, y) => n + Number(y.amount_cents), 0);
+        if (owed <= 0 || owed >= total) continue;
+        out.push({ id: x.id, folio: x.folio, date: x.sold_on, who: x.students?.full_name ?? '', what: x.sale_lines[0].description, total, owed, ...classify(total, owed) });
+      }
+      if ((r.data ?? []).length < 1000) break;
+    }
+    setRows(out); setSel(new Set(out.filter(x => x.why !== 'adeudo').map(x => x.id)));
+  }
+  async function convert() {
+    if (!rows) return;
+    const chosen = rows.filter(r => sel.has(r.id));
+    if (!chosen.length || !confirm(`Se convertirán ${chosen.length} adeudos (${formatMXN(chosen.reduce((n, r) => n + r.owed, 0))}) en descuento. El total de cada venta baja a lo que se cobró; queda en su historial. ¿Continuar?`)) return;
+    setBusy(true); setMsg(null);
+    let n = 0, c = 0;
+    for (const why of ['pronto', 'parcial', 'adeudo'] as const) {
+      const ids = chosen.filter(r => r.why === why).map(r => r.id); if (!ids.length) continue;
+      for (let i = 0; i < ids.length; i += 300) {
+        const { data, error } = await supabase.rpc('evo_convert_discount', { p_company: co, p_sales: ids.slice(i, i + 300),
+          p_reason: why === 'pronto' ? 'Pronto pago (EVO)' : why === 'parcial' ? 'Mes parcial (EVO)' : 'Ajuste de adeudo importado' });
+        if (error) { setBusy(false); return setMsg(error.message); }
+        n += (data as { sales: number }).sales; c += (data as { cents: number }).cents;
+      }
+    }
+    setBusy(false); setMsg(`Listo: ${n} ventas corregidas (${formatMXN(c)}).`); load();
+  }
+  const list = rows?.filter(r => show === 'todo' || r.why === show) ?? [];
+  const count = (w: Row['why']) => rows?.filter(r => r.why === w).length ?? 0;
+  return (
+    <div className="space-y-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
+      <div className="flex flex-wrap items-center gap-2">
+        <span>Adeudos de mensualidades importadas que en realidad fueron <b>pronto pago</b> o <b>mes parcial</b> (EVO los deja como "crédito de venta").</span>
+        <button className="rounded-lg border border-amber-400 px-2 py-1" onClick={load}>{rows ? 'Volver a revisar' : 'Revisar ventas importadas'}</button>
+      </div>
+      {rows && <>
+        <div className="flex flex-wrap gap-1">{([['todo', `Todas (${rows.length})`], ['pronto', `Pronto pago (${count('pronto')})`], ['parcial', `Mes parcial (${count('parcial')})`], ['adeudo', `Adeudo real (${count('adeudo')})`]] as const).map(([k, l]) =>
+          <button key={k} onClick={() => setShow(k)} className={`rounded-full px-2 py-0.5 ${show === k ? 'bg-amber-600 text-white' : 'bg-white'}`}>{l}</button>)}</div>
+        <div className="max-h-80 overflow-y-auto rounded bg-white text-slate-700">
+          {list.map(r => <label key={r.id} className="flex items-center gap-2 border-b px-2 py-1 last:border-0">
+            <input type="checkbox" checked={sel.has(r.id)} onChange={() => setSel(s => { const n = new Set(s); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; })} />
+            <span className="w-20 shrink-0">{r.date}</span><span className="flex-1">{r.who} · F {r.folio} · {r.what}</span>
+            <span className={`rounded px-1 ${r.why === 'adeudo' ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>{r.label}</span>
+            <span className="w-28 text-right">{formatMXN(r.total)} · debe <b>{formatMXN(r.owed)}</b></span></label>)}
+          {!list.length && <p className="p-2 text-slate-400">Nada en esta lista.</p>}
+        </div>
+        <div className="flex items-center gap-2"><button disabled={busy || !sel.size} className="rounded-lg bg-amber-600 px-3 py-1 text-white disabled:opacity-50" onClick={convert}>Convertir {sel.size} en descuento</button>
+          <span>Los "adeudo real" no vienen marcados: revísalos uno por uno.</span></div>
+      </>}
+      {msg && <p className="font-medium">{msg}</p>}
     </div>
   );
 }

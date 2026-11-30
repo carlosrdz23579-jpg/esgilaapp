@@ -105,3 +105,36 @@ export function checkCombo(parts: { discipline: string; hours: number }[], lim: 
   if (lim.minTotal && total < lim.minTotal) errs.push(`El total es ${total} h; el mínimo es ${lim.minTotal} h`);
   return errs;
 }
+
+// ---------------------------------------------------------------- Mes parcial
+/** Recargo por clase según cuántas clases se cobran: 1–2 clases +20 %, 3–4 +15 %, 5–6 +10 %, más de 6 sin recargo. */
+export interface PartialTier { upTo: number; bps: number }
+export const DEFAULT_PARTIAL_TIERS: PartialTier[] = [{ upTo: 2, bps: 2000 }, { upTo: 4, bps: 1500 }, { upTo: 6, bps: 1000 }];
+export interface PartialCharge { classesInMonth: number; classes: number; perClass: number; base: number; surchargeBps: number; surcharge: number; total: number; full: boolean }
+
+/** Clases de un mes para los días de la semana de la alumna (0 = domingo … 6 = sábado), del día `from` al `to` (incluidos). */
+export function classDates(month: string, weekdays: readonly number[], from?: string, to?: string): string[] {
+  const y = +month.slice(0, 4), m = +month.slice(5, 7);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate(); const out: string[] = [];
+  for (let d = 1; d <= days; d++) {
+    const iso = `${month.slice(0, 7)}-${String(d).padStart(2, '0')}`;
+    if (!weekdays.includes(new Date(Date.UTC(y, m - 1, d)).getUTCDay())) continue;
+    if ((from && iso < from) || (to && iso > to)) continue;
+    out.push(iso);
+  }
+  return out;
+}
+
+/** Cobro de mes parcial: (precio ÷ clases del mes) × clases que le tocan, más el recargo según cuántas son. Nunca más que el mes completo. */
+export function partialMonth(o: { price: number; month: string; weekdays: readonly number[]; from: string; to?: string; tiers?: readonly PartialTier[] }): PartialCharge {
+  const all = classDates(o.month, o.weekdays).length;
+  const classes = classDates(o.month, o.weekdays, o.from, o.to).length;
+  if (!all || classes >= all) return { classesInMonth: all, classes: all, perClass: all ? Math.round(o.price / all) : 0, base: o.price, surchargeBps: 0, surcharge: 0, total: o.price, full: true };
+  const perClass = o.price / all;
+  const base = Math.round(perClass * classes);
+  const tier = [...(o.tiers ?? DEFAULT_PARTIAL_TIERS)].sort((a, b) => a.upTo - b.upTo).find(t => classes <= t.upTo);
+  const bps = tier?.bps ?? 0;
+  const surcharge = Math.round((base * bps) / 10000);
+  const total = Math.min(o.price, Math.round((base + surcharge) / 100) * 100);   // a pesos cerrados
+  return { classesInMonth: all, classes, perClass: Math.round(perClass), base, surchargeBps: bps, surcharge: total - base, total, full: false };
+}

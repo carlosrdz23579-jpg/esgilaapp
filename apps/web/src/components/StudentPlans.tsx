@@ -97,6 +97,7 @@ export default function StudentPlans({ s, onChanged }: { s: Stu; onChanged?: () 
               {grp(m.class_id) ? `${grp(m.class_id)!.activity} ${grp(m.class_id)!.start_time}` : 'sin grupo'}{m.weekdays.length ? ` · ${m.weekdays.map(w => WD[w]).join(', ')}` : ''}</p>)}
             <Adjustments sub={x} adjs={adjs.filter(a => a.subscription_id === x.id)} canEdit={canEdit} onChanged={done} />
             <Prepayments sub={x} price={p?.price_cents ?? null} hasBeca={adjs.some(a => a.subscription_id === x.id && a.kind === 'beca')} canEdit={canEdit} onChanged={done} />
+            <Pauses sub={x} canEdit={canEdit} onChanged={done} />
           </div>);
       })}
       {!current.length && !adding && <p className="text-sm text-slate-400">Sin plan asignado.</p>}
@@ -385,6 +386,42 @@ function Prepayments({ sub, price, hasBeca, canEdit, onChanged }: { sub: Sub; pr
         <div className="flex gap-2"><button disabled={!q || !f.from} className={btn} onClick={save}>Registrar pago</button><button className="text-slate-500" onClick={() => setOpen(false)}>Cancelar</button></div>
       </div>}
       {msg && <p className="text-xs text-red-700">{msg}</p>}
+    </div>
+  );
+}
+
+/** Suspender el plan un mes (ausencia): ese mes no se cobra ni se renueva. */
+function Pauses({ sub, canEdit, onChanged }: { sub: Sub; canEdit: boolean; onChanged: () => void }) {
+  interface Pz { id: string; month: string; reason: string; author_name: string | null; created_at: string; cancelled_at: string | null; cancelled_name: string | null }
+  const [rows, setRows] = useState<Pz[]>([]); const [open, setOpen] = useState(false); const [msg, setMsg] = useState<string | null>(null);
+  const nextM = (() => { const d = new Date(); d.setMonth(d.getMonth() + 1); return d.toISOString().slice(0, 7); })();
+  const [f, setF] = useState({ month: nextM, reason: '' });
+  const load = useCallback(async () => { const r = await supabase.from('subscription_pauses').select('*').eq('subscription_id', sub.id).order('month'); setRows((r.data as Pz[]) ?? []); }, [sub.id]);
+  useEffect(() => { load(); }, [load]);
+  async function save(e: React.FormEvent) {
+    e.preventDefault(); setMsg(null);
+    const { error } = await supabase.from('subscription_pauses').insert({ subscription_id: sub.id, month: `${f.month}-01`, reason: f.reason.trim() });
+    if (error) return setMsg(error.message.includes('sp_month') ? 'Ese mes ya está suspendido.' : error.message);
+    setOpen(false); setF({ month: nextM, reason: '' }); load(); onChanged();
+  }
+  async function undo(z: Pz) {
+    if (!confirm(`¿Quitar la suspensión de ${ml(z.month)}? Ese mes se vuelve a cobrar.`)) return;
+    const { error } = await supabase.from('subscription_pauses').update({ cancelled_at: new Date().toISOString() }).eq('id', z.id); if (error) setMsg(error.message); else { load(); onChanged(); }
+  }
+  const active = rows.filter(z => !z.cancelled_at);
+  if (!active.length && !canEdit) return null;
+  return (
+    <div className="space-y-1 text-xs">
+      {active.map(z => <p key={z.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-100 px-2 py-1">⏸️ <b>Suspendido {ml(z.month)}</b> · {z.reason}<span className="text-slate-500">({z.author_name})</span>
+        {canEdit && <button className="ml-auto text-red-600" onClick={() => undo(z)}>Quitar</button>}</p>)}
+      {canEdit && !open && <button className="text-brand" onClick={() => setOpen(true)}>⏸️ Suspender un mes (ausencia)</button>}
+      {open && <form onSubmit={save} className="flex flex-wrap items-end gap-2 rounded-lg border p-2">
+        <label>Mes<input type="month" required className={`${field} block`} value={f.month} onChange={e => setF({ ...f, month: e.target.value })} /></label>
+        <label className="grow">Motivo<input required minLength={3} className={`${field} block w-full`} placeholder="Viaje, lesión, vacaciones…" value={f.reason} onChange={e => setF({ ...f, reason: e.target.value })} /></label>
+        <button className="rounded-lg bg-brand px-3 py-1.5 text-white">Suspender</button><button type="button" className="text-slate-500" onClick={() => setOpen(false)}>Cancelar</button>
+        <p className="w-full text-slate-500">Ese mes no se cobra ni aparece en adeudos; el plan sigue igual el mes siguiente. Si ya está pagado, no se puede suspender.</p>
+      </form>}
+      {msg && <p className="rounded bg-red-50 p-1 text-red-700">{msg}</p>}
     </div>
   );
 }

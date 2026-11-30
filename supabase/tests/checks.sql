@@ -1175,3 +1175,29 @@ begin
   reset role;
   raise notice 'OK: pronto pago EVO';
 end $$;
+
+-- 0057: suspensiones y convertir adeudos importados en descuento
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        sub uuid; sid uuid; ok boolean; res jsonb;
+begin
+  select id into sub from public.subscriptions where company_id = vin and cancelled_at is null limit 1;
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  if sub is not null then
+    insert into public.subscription_pauses (subscription_id, month, reason) values (sub, '2027-03-01', 'Viaje familiar');
+    ok := false; begin insert into public.subscription_pauses (subscription_id, month, reason) values (sub, '2027-03-01', 'otra vez'); exception when unique_violation then ok := true; end;
+    if not ok then raise exception 'doble suspensión'; end if;
+    update public.subscription_pauses set cancelled_at = now() where subscription_id = sub and month = '2027-03-01';
+    if (select cancelled_name from public.subscription_pauses where subscription_id = sub and month = '2027-03-01') is null then raise exception 'quitar'; end if;
+  end if;
+  perform public.import_evo_sales(vin, '[{"evo_sale_id":"323","client_id":"901","client_name":"gia","sold_at":"2026-01-28T10:00:00-06:00","seller":"",
+     "description":"2 Horas por Semana Baby Gym","kind":"contrato","month":"2026-01-01","months":["2026-01-01"],"total_cents":149500,
+     "payments":[{"ref":"x","paid_at":"2026-01-28T10:00:00-06:00","method":"Efectivo","amount_cents":112100,"installment":false}]}]');
+  select id into sid from public.sales where evo_sale_id = '323';
+  res := public.evo_convert_discount(vin, array[sid], 'Mes parcial (3 de 4 semanas)');
+  if (res->>'sales')::int <> 1 or (select balance_cents from public.sale_balances where sale_id = sid) <> 0 then raise exception 'convertir: %', res; end if;
+  reset role;
+  raise notice 'OK: suspensiones y mes parcial';
+end $$;
