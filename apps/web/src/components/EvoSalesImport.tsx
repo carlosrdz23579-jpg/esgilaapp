@@ -267,12 +267,23 @@ function EvoDebtReview({ co }: { co: string }) {
     }
     return { why: 'adeudo', label: 'Adeudo' };
   }
-  async function load() {
+  const [loading, setLoading] = useState<string | null>(null);
+  async function load() { setLoading('Revisando…'); try { await doLoad(); } catch (e) { setMsg(`No se pudo revisar: ${(e as Error).message}`); } finally { setLoading(null); } }
+  async function doLoad() {
     setMsg(null); setRows(null);
     const out: Row[] = [];
+    // primero los saldos (ligero), luego el detalle solo de las ventas con adeudo
+    const bal: { sale_id: string; folio: number; sold_on: string; total_cents: number; balance_cents: number }[] = [];
     for (let p = 0; ; p++) {
+      const r = await supabase.from('sale_balances').select('sale_id,folio,sold_on,total_cents,balance_cents').eq('company_id', co).gt('balance_cents', 0).order('sale_id').range(p * 1000, p * 1000 + 999);
+      if (r.error) return setMsg(r.error.message);
+      bal.push(...((r.data ?? []) as typeof bal)); if ((r.data ?? []).length < 1000) break;
+    }
+    const ids = bal.filter(b => Number(b.balance_cents) < Number(b.total_cents)).map(b => b.sale_id);
+    for (let p = 0; p * 200 < ids.length; p++) {
+      setLoading(`Revisando ${Math.min((p + 1) * 200, ids.length)} de ${ids.length}…`);
       const r = await supabase.from('sales').select('id,folio,sold_on,total_cents,students(full_name),sale_lines(kind,description,month),sale_payments(amount_cents)')
-        .eq('company_id', co).not('evo_sale_id', 'is', null).is('cancelled_at', null).order('sold_on').range(p * 1000, p * 1000 + 999);
+        .in('id', ids.slice(p * 200, p * 200 + 200)).not('evo_sale_id', 'is', null);
       if (r.error) return setMsg(r.error.message);
       for (const x of (r.data as unknown as R[]) ?? []) {
         if (!x.sale_lines.length || x.sale_lines.some(l => l.kind !== 'mensualidad')) continue;
@@ -280,8 +291,8 @@ function EvoDebtReview({ co }: { co: string }) {
         if (owed <= 0 || owed >= total) continue;
         out.push({ id: x.id, folio: x.folio, date: x.sold_on, who: x.students?.full_name ?? '', what: x.sale_lines[0].description, total, owed, ...classify(total, owed) });
       }
-      if ((r.data ?? []).length < 1000) break;
     }
+    out.sort((a, b) => a.date.localeCompare(b.date));
     setRows(out); setSel(new Set(out.filter(x => x.why !== 'adeudo').map(x => x.id)));
   }
   async function convert() {
@@ -307,7 +318,7 @@ function EvoDebtReview({ co }: { co: string }) {
     <div className="space-y-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
       <div className="flex flex-wrap items-center gap-2">
         <span>Adeudos de mensualidades importadas que en realidad fueron <b>pronto pago</b> o <b>mes parcial</b> (EVO los deja como "crédito de venta").</span>
-        <button className="rounded-lg border border-amber-400 px-2 py-1" onClick={load}>{rows ? 'Volver a revisar' : 'Revisar ventas importadas'}</button>
+        <button type="button" disabled={!!loading} className="rounded-lg border border-amber-400 bg-white px-2 py-1 hover:bg-amber-100 disabled:opacity-60" onClick={load}>{loading ?? (rows ? 'Volver a revisar' : 'Revisar ventas importadas')}</button>
       </div>
       {rows && <>
         <div className="flex flex-wrap gap-1">{([['todo', `Todas (${rows.length})`], ['pronto', `Pronto pago (${count('pronto')})`], ['parcial', `Mes parcial (${count('parcial')})`], ['adeudo', `Adeudo real (${count('adeudo')})`]] as const).map(([k, l]) =>
