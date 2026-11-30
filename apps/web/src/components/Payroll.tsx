@@ -5,7 +5,7 @@ import { useAuth } from '../lib/auth';
 import { formatMXN } from '../lib/money';
 import { loadAttendance, addDays, type EmpLite } from '../lib/attendanceData';
 import { effectiveFor, toConfig, type Schedule } from './Companies';
-import { periodsBetween } from '@domain/pay-calendar';
+import { periodsBetween, periodNumber } from '@domain/pay-calendar';
 import { computePeriodLine, recomputeLine, type PeriodLine } from '@domain/period-payroll';
 import { usePersisted } from '../lib/usePersisted';
 import { Modal, HALF_HOURS } from './ui';
@@ -28,7 +28,7 @@ interface Line { employee_id: string; pay_date: string; gross_cents: number; ded
 interface Version { version: number; note: string; restored_from: number | null; created_at: string; created_by: string }
 interface Conf { employee_id: string; version: number; decision: 'confirmada' | 'observacion'; comment: string | null; created_at: string }
 type Freq = 'quincenal' | 'semanal' | 'mensual';
-interface PeriodOpt { start: string; end: string; nominal: string; freq: Freq; emps: { emp: EmpLite; payDate: string }[] }
+interface PeriodOpt { start: string; end: string; nominal: string; freq: Freq; label: string; emps: { emp: EmpLite; payDate: string }[] }
 const FREQ_LABEL: Record<Freq, string> = { quincenal: 'Quincenal', semanal: 'Semanal', mensual: 'Mensual' };
 
 export default function Payroll() {
@@ -78,7 +78,7 @@ function PayrollAdmin({ companyId }: { companyId: string }) {
         const k = `${p.start}|${p.end}`;
         // Solo si ese calendario ya estaba vigente en el periodo.
         if (effectiveFor(scheds, { id: emp.id, department_id: emp.department_id ?? '', group_id: emp.group_id ?? null }, p.end)?.id !== sch.id) continue;
-        const o = map.get(k) ?? { start: p.start, end: p.end, nominal: p.nominal, freq: sch.frequency as Freq, emps: [] };
+        const o = map.get(k) ?? { start: p.start, end: p.end, nominal: p.nominal, freq: sch.frequency as Freq, label: periodNumber(toConfig(sch), p.nominal).label, emps: [] };
         o.emps.push({ emp, payDate: p.payDate }); map.set(k, o);
       }
     }
@@ -105,7 +105,7 @@ function PayrollAdmin({ companyId }: { companyId: string }) {
             {periods.map(p => {
               const r = runs.find(x => x.period_start === p.start && x.period_end === p.end);
               return <option key={`${p.start}|${p.end}`} value={`${p.start}|${p.end}`}>
-                Pago {fdate(p.nominal)} · trabajo {p.start.slice(8)}/{p.start.slice(5, 7)}–{p.end.slice(8)}/{p.end.slice(5, 7)} · {p.emps.length} persona(s){r ? ` · ${STATUS[r.status]}` : ''}</option>;
+                {p.label} · pago {fdate(p.nominal)} · trabajo {p.start.slice(8)}/{p.start.slice(5, 7)}–{p.end.slice(8)}/{p.end.slice(5, 7)} · {p.emps.length} persona(s){r ? ` · ${STATUS[r.status]}` : ''}</option>;
             })}
           </select></label>
         {periods.length === 0 && <span className="text-sm text-slate-500">{freq === 'semanal' ? 'Nadie tiene nómina semanal. Usa "Pasar personas a nómina semanal".' : 'No hay periodos: revisa que la sucursal tenga calendario de pago.'}</span>}
@@ -146,7 +146,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
           .in('employee_id', ids).is('annulled_at', null).lte('effective_from', period.end).order('effective_from', { ascending: false }).order('created_at', { ascending: false }),
         supabase.from('extra_earnings').select('id,employee_id,label,amount_cents,kind,start_date,end_date,status').in('employee_id', ids).eq('status', 'autorizado'),
         supabase.from('deductions').select('id,employee_id,label,amount_cents,kind,start_date,end_date,status').in('employee_id', ids).eq('status', 'autorizado'),
-        supabase.from('loans').select('id,employee_id,lender,principal_cents,interest_cents,installment_cents,start_date,status,kind').in('employee_id', ids).eq('status', 'activo'),
+        supabase.from('loans').select('id,employee_id,lender,principal_cents,interest_cents,installment_cents,start_date,status,kind,given_on').in('employee_id', ids).eq('status', 'activo'),
         supabase.from('warmup_latest').select('employee_id,date,active').in('employee_id', ids).gte('date', period.start).lte('date', period.end),
       ]);
       const err = cc.error ?? xe.error ?? dd.error ?? ln.error ?? wu.error; if (err) throw err;
@@ -159,7 +159,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
       const isProj = (d: { date: string; scheduledMinutes: number }) => d.date > lastData && d.scheduledMinutes > 0;
       const projDays = period.end > lastData ? Math.round((Date.parse(period.end) - Date.parse(lastData)) / 864e5) : 0;
       const noWarm = new Set(((wu.data ?? []) as { employee_id: string; date: string; active: boolean }[]).filter(w => !w.active).map(w => `${w.employee_id}|${w.date}`));
-      type LoanRow = { id: string; employee_id: string; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string; status: Loan['status']; kind: 'prestamo' | 'adelanto' };
+      type LoanRow = { id: string; employee_id: string; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string; status: Loan['status']; kind: 'prestamo' | 'adelanto'; given_on: string | null };
       const loanRows = (ln.data as LoanRow[]) ?? [];
       const loanIds = loanRows.map(l => l.id);
       const [lp, ls] = loanIds.length ? await Promise.all([
@@ -193,7 +193,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
           extras: (xe.data as Adj[]).filter(x => x.employee_id === emp.id).map(toDed),
           deductions: (dd.data as Adj[]).filter(x => x.employee_id === emp.id).map(toDed),
           loanLines: loanLinesForPeriod(loanRows.filter(l => l.employee_id === emp.id).map(l => ({
-            id: l.id, label: l.kind === 'adelanto' ? `Adelanto de nómina (${l.start_date})` : l.lender === 'director' ? 'Préstamo personal del director' : 'Préstamo de la empresa', lender: l.lender, kind: l.kind,
+            id: l.id, label: l.kind === 'adelanto' ? `Adelanto de nómina (dado el ${l.given_on ?? l.start_date})` : l.lender === 'director' ? 'Préstamo personal del director' : 'Préstamo de la empresa', lender: l.lender, kind: l.kind,
             totalCents: BigInt(l.principal_cents) + BigInt(l.interest_cents), paidCents: paid(l.id), installmentCents: BigInt(l.installment_cents),
             startDate: l.start_date, status: l.status })), skips, { start: period.start, end: period.end }),
         });

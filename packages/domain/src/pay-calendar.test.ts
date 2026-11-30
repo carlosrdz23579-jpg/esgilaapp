@@ -80,3 +80,13 @@ test('semanal: viernes de noviembre 2026, sin huecos ni traslapes', () => {
 test('sin días laborables → error claro, no una fecha inventada', () => {
   assert.throws(() => periodsBetween(esgila([]), '2026-11-01', '2026-11-30'), /días laborables/);
 });
+
+test('número de quincena y de semana en el año', async () => {
+  const { periodNumber } = await import('./pay-calendar.ts');
+  const q = { frequency: 'quincenal' as const, biweeklyDays: [15, 31] as [number, number] };
+  assert.equal(periodNumber(q, '2026-01-15').n, 1); assert.equal(periodNumber(q, '2026-01-31').n, 2);
+  assert.equal(periodNumber(q, '2026-11-30').n, 22); assert.equal(periodNumber(q, '2026-12-31').label, 'Quincena 24 · 2026');
+  assert.equal(periodNumber(q, '2026-02-28').n, 4);
+  const s = { frequency: 'semanal' as const, weeklyWeekday: 5 };
+  assert.equal(periodNumber(s, '2026-01-02').n, 1); assert.equal(periodNumber(s, '2026-01-09').n, 2); assert.equal(periodNumber(s, '2026-12-25').n, 52);
+});

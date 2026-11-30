@@ -6,6 +6,7 @@ import WorkSchedulePanel from './WorkSchedule';
 import { ImportEmployees, exportEmployees } from './EmployeesIO';
 import { effectiveFor, type Schedule } from './Companies';
 import { PersonFollowUp } from './FollowUp';
+import { numberedPeriods, useSchedules, type NumberedPeriod } from '../lib/payPeriods';
 
 type EState = 'activo' | 'suspendido' | 'baja';
 interface Dept { id: string; company_id: string; name: string; is_active: boolean }
@@ -503,7 +504,7 @@ function AdjustmentsPanel({ emp, table, title, newLabel, placeholder, help }:
   );
 }
 
-interface LoanRow { id: string; kind: 'prestamo' | 'adelanto'; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string;
+interface LoanRow { id: string; kind: 'prestamo' | 'adelanto'; given_on: string | null; lender: 'empresa' | 'director'; principal_cents: number; interest_cents: number; installment_cents: number; start_date: string;
   reason: string; status: 'pendiente' | 'activo' | 'rechazado' | 'liquidado' | 'cancelado'; created_by: string; decision_note: string | null; created_at: string }
 interface SkipRow { id: string; loan_id: string; skip_date: string; reason: string; status: 'pendiente' | 'autorizado' | 'rechazado'; amount_cents: number | null }
 const LSTAT: Record<LoanRow['status'], string> = { pendiente: 'bg-amber-100 text-amber-700', activo: 'bg-blue-100 text-blue-700',
@@ -514,21 +515,38 @@ function LoansPanel({ emp }: { emp: Emp }) {
   const { can, user } = useAuth();
   const [rows, setRows] = useState<LoanRow[]>([]); const [paid, setPaid] = useState<Record<string, number>>({}); const [skips, setSkips] = useState<SkipRow[]>([]);
   const [open, setOpen] = useState(false); const [msg, setMsg] = useState<string | null>(null);
-  const [adv, setAdv] = useState(false); const [a, setA] = useState({ amount: '', date: new Date().toLocaleDateString('en-CA'), reason: '' });
-  const [f, setF] = useState({ lender: 'empresa' as 'empresa' | 'director', principal: '', interest: '', installment: '', start: new Date().toLocaleDateString('en-CA'), reason: '' });
+  const today = new Date().toLocaleDateString('en-CA');
+  const [adv, setAdv] = useState(false); const [a, setA] = useState({ amount: '', date: today, period: '', reason: '' });
+  const [f, setF] = useState({ lender: 'empresa' as 'empresa' | 'director', principal: '', interest: '', installment: '', start: '', reason: '' });
+  const [sk, setSk] = useState<{ loan: LoanRow; period: string; amount: string; reason: string } | null>(null);
+  const [runsBy, setRunsBy] = useState<Record<string, { start: string; amount: number }[]>>({});
   const isDirector = user?.role === 'director';
+  // Nóminas de esta persona, numeradas (Quincena 23 · 2026 / Semana 48 · 2026)
+  const scheds = useSchedules(emp.company_id);
+  const periods = useMemo(() => numberedPeriods(scheds, emp, addDaysIso(today, -120), addDaysIso(today, 200)), [scheds, emp, today]);
+  const periodOf = (d: string) => periods.find(p => p.start <= d && p.end >= d);
+  const pText = (d: string) => periodOf(d)?.label ?? d;
+  const future = (from: string) => periods.filter(p => p.end >= from).slice(0, 12);
+  useEffect(() => { const p = periodOf(a.date); if (p && (!a.period || a.period < p.start)) setA(x => ({ ...x, period: p.start })); }, [a.date, periods]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!f.start && periods.length) setF(x => ({ ...x, start: periodOf(today)?.start ?? '' })); }, [periods]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(async () => {
-    const l = await supabase.from('loans').select('id,kind,lender,principal_cents,interest_cents,installment_cents,start_date,reason,status,created_by,decision_note,created_at')
+    const l = await supabase.from('loans').select('id,kind,given_on,lender,principal_cents,interest_cents,installment_cents,start_date,reason,status,created_by,decision_note,created_at')
       .eq('employee_id', emp.id).order('created_at', { ascending: false });
     if (l.error) return setMsg(l.error.message);
     const list = (l.data as LoanRow[]) ?? []; setRows(list);
     if (!list.length) { setPaid({}); setSkips([]); return; }
     const ids = list.map(x => x.id);
-    const [p, s] = await Promise.all([supabase.from('loan_payments').select('loan_id,amount_cents').in('loan_id', ids),
+    const [p, s] = await Promise.all([supabase.from('loan_payments').select('loan_id,amount_cents,source,created_at,payroll_runs(period_start)').in('loan_id', ids).order('created_at'),
       supabase.from('loan_skips').select('id,loan_id,skip_date,reason,status,amount_cents').in('loan_id', ids).order('skip_date', { ascending: false })]);
-    const m: Record<string, number> = {}; for (const x of (p.data as { loan_id: string; amount_cents: number }[]) ?? []) m[x.loan_id] = (m[x.loan_id] ?? 0) + x.amount_cents;
-    setPaid(m); setSkips((s.data as SkipRow[]) ?? []);
+    const m: Record<string, number> = {}; const by: Record<string, { start: string; amount: number }[]> = {};
+    for (const x of (p.data as unknown as { loan_id: string; amount_cents: number; source: string; created_at: string; payroll_runs: { period_start: string } | null }[]) ?? []) {
+      m[x.loan_id] = (m[x.loan_id] ?? 0) + x.amount_cents;
+      const start = x.payroll_runs?.period_start ?? x.created_at.slice(0, 10);
+      const arr = (by[x.loan_id] ??= []); const prev = arr.find(y => y.start === start && x.source !== 'manual');
+      if (prev) prev.amount += x.amount_cents; else arr.push({ start: x.source === 'manual' ? `abono ${x.created_at.slice(0, 10)}` : start, amount: x.amount_cents });
+    }
+    setPaid(m); setRunsBy(by); setSkips((s.data as SkipRow[]) ?? []);
   }, [emp.id]);
   useEffect(() => { load(); }, [load]);
 
@@ -538,6 +556,7 @@ function LoansPanel({ emp }: { emp: Emp }) {
     if (!p || !inst || int === null) return setMsg('Revisa los importes.');
     const total = p + int;
     if (!window.confirm(`${f.lender === 'director' ? 'Préstamo PERSONAL DEL DIRECTOR' : 'Préstamo de la empresa'}: ${formatMXN(p)}${int ? ` + ${formatMXN(int)} de interés` : ''} = ${formatMXN(total)}, pagando ${formatMXN(inst)} por periodo (unos ${Math.ceil(total / inst)} pagos). Queda pendiente de autorizar. ¿Registrar?`)) return;
+    if (!f.start) return setMsg('Elige en qué nómina empieza a descontarse.');
     const { error } = await supabase.from('loans').insert({ company_id: emp.company_id, employee_id: emp.id, lender: f.lender, principal_cents: p,
       interest_cents: int, installment_cents: inst, start_date: f.start, reason: f.reason.trim() });
     if (error) return setMsg(error.message);
@@ -546,9 +565,12 @@ function LoansPanel({ emp }: { emp: Emp }) {
   async function addAdvance(e: React.FormEvent) {
     e.preventDefault(); setMsg(null);
     const c = pesosToCents(a.amount); if (!c) return setMsg('Revisa el monto.');
-    if (!window.confirm(`Adelanto de nómina de ${formatMXN(c)} dado el ${a.date}. Se descuenta completo en la nómina que cubre ese día; si su pago no alcanza, el resto pasa a la siguiente. Queda pendiente de autorizar. ¿Registrar?`)) return;
+    const target = periods.find(p => p.start === a.period) ?? periodOf(a.date);
+    if (!target) return setMsg('Elige la nómina en la que se descuenta.');
+    if (target.end < a.date) return setMsg('La nómina donde se descuenta no puede ser anterior al día en que se dio.');
+    if (!window.confirm(`Adelanto de nómina de ${formatMXN(c)} dado el ${a.date}. Se descuenta en ${target.text}. Si su pago no alcanza, lo que falte pasa a la siguiente. Queda pendiente de autorizar. ¿Registrar?`)) return;
     const { error } = await supabase.from('loans').insert({ company_id: emp.company_id, employee_id: emp.id, kind: 'adelanto', lender: 'empresa', principal_cents: c,
-      interest_cents: 0, installment_cents: c, start_date: a.date, reason: a.reason.trim() || 'Adelanto de nómina' });
+      interest_cents: 0, installment_cents: c, start_date: target.start, given_on: a.date, reason: a.reason.trim() || 'Adelanto de nómina' });
     if (error) return setMsg(error.message);
     setAdv(false); setA({ ...a, amount: '', reason: '' }); load();
   }
@@ -565,15 +587,12 @@ function LoansPanel({ emp }: { emp: Emp }) {
     const { error } = await supabase.from('loan_payments').insert({ loan_id: l.id, amount_cents: c, source: 'manual', note: note.trim() });
     if (error) setMsg(error.message); else load();
   }
-  async function skip(l: LoanRow) {
-    const d = window.prompt('¿Qué nómina se difiere? Escribe una fecha dentro de ese periodo (AAAA-MM-DD):', new Date().toLocaleDateString('en-CA'));
-    if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
-    const part = window.prompt('¿Cuánto SÍ se le descuenta en esa nómina? Deja vacío para no descontarle nada (todo pasa a la siguiente):', '');
-    if (part === null) return;
-    const amt = part.trim() ? pesosToCents(part) : null; if (part.trim() && !amt) return setMsg('Monto inválido.');
-    const reason = window.prompt('Motivo (lo pidió el empleado porque…):'); if (!reason?.trim()) return;
-    const { error } = await supabase.from('loan_skips').insert({ loan_id: l.id, skip_date: d, reason: reason.trim(), amount_cents: amt });
-    if (error) setMsg(error.message); else load();
+  async function saveSkip(e: React.FormEvent) {
+    e.preventDefault(); if (!sk) return; setMsg(null);
+    const amt = sk.amount.trim() ? pesosToCents(sk.amount) : null; if (sk.amount.trim() && !amt) return setMsg('Monto inválido.');
+    if (!sk.period) return setMsg('Elige la nómina que se difiere.');
+    const { error } = await supabase.from('loan_skips').insert({ loan_id: sk.loan.id, skip_date: sk.period, reason: sk.reason.trim(), amount_cents: amt });
+    if (error) setMsg(error.message); else { setSk(null); load(); }
   }
   async function decideSkip(s: SkipRow, status: 'autorizado' | 'rechazado') {
     const { error } = await supabase.from('loan_skips').update({ status }).eq('id', s.id);
@@ -589,9 +608,11 @@ function LoansPanel({ emp }: { emp: Emp }) {
       {adv && (
         <form onSubmit={addAdvance} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-3">
           <label className="text-xs">Monto adelantado ($)<input required inputMode="decimal" className={field} value={a.amount} onChange={e => setA({ ...a, amount: e.target.value })} /></label>
-          <label className="text-xs">Día en que se le dio<input type="date" required className={field} value={a.date} onChange={e => setA({ ...a, date: e.target.value })} /></label>
+          <label className="text-xs">Día en que se le dio<input type="date" required className={field} value={a.date} onChange={e => setA({ ...a, date: e.target.value })} />
+            {periodOf(a.date) && <span className="text-[11px] text-slate-500">cae en {periodOf(a.date)!.label}</span>}</label>
           <label className="text-xs">Motivo (opcional)<input className={field} value={a.reason} onChange={e => setA({ ...a, reason: e.target.value })} /></label>
-          <p className="text-xs text-slate-500 sm:col-span-3">Se descuenta completo en la nómina que incluye ese día. Si su pago no alcanza, se descuenta lo que alcance y el resto pasa a la siguiente nómina. Se puede diferir (todo o una parte) con autorización del director.</p>
+          <label className="text-xs sm:col-span-3">Se descuenta en la nómina<PeriodSelect periods={future(a.date)} value={a.period} onChange={v => setA({ ...a, period: v })} /></label>
+          <p className="text-xs text-slate-500 sm:col-span-3">Por defecto, la nómina del día en que se dio. Si su pago no alcanza, se descuenta lo que alcance y el resto pasa a la siguiente. También se puede diferir (todo o una parte) con autorización del director.</p>
           <div className="sm:col-span-3"><button className="rounded-lg border border-brand px-3 py-2 text-sm text-brand">Registrar adelanto (queda pendiente de autorizar)</button></div>
         </form>)}
       {open && (
@@ -603,7 +624,7 @@ function LoansPanel({ emp }: { emp: Emp }) {
             ? <label className="text-xs">Interés total acordado ($)<input inputMode="decimal" className={field} value={f.interest} onChange={e => setF({ ...f, interest: e.target.value })} /></label>
             : <p className="self-end text-xs text-slate-500">Los préstamos de la empresa no generan interés (art. 111 LFT).</p>}
           <label className="text-xs">Pago por periodo ($)<input required inputMode="decimal" className={field} value={f.installment} onChange={e => setF({ ...f, installment: e.target.value })} /></label>
-          <label className="text-xs">Empieza a descontarse en el periodo que incluye<input type="date" required className={field} value={f.start} onChange={e => setF({ ...f, start: e.target.value })} /></label>
+          <label className="text-xs">Empieza a descontarse en la nómina<PeriodSelect periods={future(today)} value={f.start} onChange={v => setF({ ...f, start: v })} /></label>
           <label className="text-xs">Motivo<input required className={field} value={f.reason} onChange={e => setF({ ...f, reason: e.target.value })} /></label>
           <div className="sm:col-span-2"><button className="rounded-lg border border-brand px-3 py-2 text-sm text-brand">Registrar (queda pendiente de autorizar)</button></div>
         </form>)}
@@ -616,26 +637,42 @@ function LoansPanel({ emp }: { emp: Emp }) {
             <div className="flex flex-wrap items-center gap-2">
               <b>{l.kind === 'adelanto' ? 'Adelanto de nómina' : l.lender === 'director' ? 'Préstamo personal del director' : 'Préstamo de la empresa'}</b>
               <span>{formatMXN(l.principal_cents)}{l.interest_cents ? ` + ${formatMXN(l.interest_cents)} interés` : ''}</span>
-              <span className="text-xs text-slate-500">{l.kind === 'adelanto' ? `dado el ${l.start_date}; se descuenta en esa nómina` : `${formatMXN(l.installment_cents)} por periodo desde ${l.start_date}`}</span>
+              <span className="text-xs text-slate-500">{l.kind === 'adelanto' ? `dado el ${l.given_on ?? l.start_date} · se descuenta en ${pText(l.start_date)}` : `${formatMXN(l.installment_cents)} por nómina desde ${pText(l.start_date)}`}</span>
               <span className={`rounded-full px-2 py-0.5 text-xs ${LSTAT[l.status]}`}>{l.status}</span>
               {(l.status === 'activo' || l.status === 'liquidado') && <span className="ml-auto font-semibold">Saldo {formatMXN(balance)}</span>}
             </div>
             <p className="text-xs text-slate-400">{l.reason}{l.decision_note ? ` · ${l.decision_note}` : ''}</p>
-            {mine.map(s => <p key={s.id} className="text-xs">Diferir la nómina del {s.skip_date}{s.amount_cents ? ` (solo descontar ${formatMXN(s.amount_cents)})` : ' (completo)'}: <b>{s.status}</b> <span className="text-slate-400">({s.reason})</span>
+            {(runsBy[l.id] ?? []).length > 0 && <p className="text-xs text-slate-600">Descontado: {(runsBy[l.id] ?? []).map(x => `${x.start.startsWith('abono') ? x.start : pText(x.start)} ${formatMXN(x.amount)}`).join(' · ')}</p>}
+            {l.status === 'activo' && balance > 0 && (runsBy[l.id] ?? []).length > 0 && <p className="text-xs text-amber-700">Falta {formatMXN(balance)}: se descuenta en la siguiente nómina.</p>}
+            {mine.map(s => <p key={s.id} className="text-xs">Diferir {pText(s.skip_date)}{s.amount_cents ? ` (solo descontar ${formatMXN(s.amount_cents)})` : ' (completo)'}: <b>{s.status}</b> <span className="text-slate-400">({s.reason})</span>
               {s.status === 'pendiente' && isDirector && <> · <button className="text-green-700" onClick={() => decideSkip(s, 'autorizado')}>Autorizar</button> · <button className="text-red-700" onClick={() => decideSkip(s, 'rechazado')}>Rechazar</button></>}</p>)}
             <div className="space-x-3 text-xs">
               {l.status === 'pendiente' && canAuth && (l.created_by !== user?.id || isDirector) && (l.lender === 'empresa' || isDirector) && <>
                 <button className="text-green-700" onClick={() => setStatus(l, 'activo')}>Autorizar</button>
                 <button className="text-red-700" onClick={() => setStatus(l, 'rechazado')}>Rechazar</button></>}
               {l.status === 'activo' && canEdit && <>
-                <button className="text-brand" onClick={() => skip(l)}>Diferir una nómina (todo o una parte)</button>
+                <button className="text-brand" onClick={() => setSk({ loan: l, period: periods.find(p => p.end >= today && p.start >= l.start_date)?.start ?? l.start_date, amount: '', reason: '' })}>Aplazar / diferir una nómina</button>
                 <button className="text-brand" onClick={() => abono(l)}>Registrar abono fuera de nómina</button></>}
               {l.status === 'activo' && (canEdit || canAuth) && <button className="text-red-700" onClick={() => setStatus(l, 'cancelado')}>Cancelar</button>}
             </div>
+            {sk?.loan.id === l.id && <form onSubmit={saveSkip} className="mt-1 grid gap-2 rounded-lg border bg-white p-2 sm:grid-cols-3">
+              <label className="text-xs sm:col-span-3">Nómina que se aplaza<PeriodSelect periods={future(l.start_date > today ? l.start_date : today)} value={sk.period} onChange={v => setSk({ ...sk, period: v })} /></label>
+              <label className="text-xs">¿Cuánto sí se descuenta ahí? ($)<input inputMode="decimal" className={field} placeholder="vacío = nada" value={sk.amount} onChange={e => setSk({ ...sk, amount: e.target.value })} /></label>
+              <label className="text-xs sm:col-span-2">Motivo<input required className={field} placeholder="Lo pidió porque…" value={sk.reason} onChange={e => setSk({ ...sk, reason: e.target.value })} /></label>
+              <p className="text-xs text-slate-500 sm:col-span-3">Lo que no se descuente en esa nómina pasa a la siguiente. Lo autoriza el director.</p>
+              <div className="flex gap-2 sm:col-span-3"><button className="rounded-lg border border-brand px-3 py-1.5 text-xs text-brand">Solicitar</button><button type="button" className="text-xs text-slate-500" onClick={() => setSk(null)}>Cancelar</button></div>
+            </form>}
           </div>);
       })}
     </div>
   );
+}
+
+const addDaysIso = (iso: string, n: number) => new Date(Date.parse(iso + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+function PeriodSelect({ periods, value, onChange }: { periods: NumberedPeriod[]; value: string; onChange: (v: string) => void }) {
+  if (!periods.length) return <p className="text-xs text-amber-700">Esta persona no tiene calendario de pago; revísalo en Empresas.</p>;
+  return <select required className={field} value={value} onChange={e => onChange(e.target.value)}>
+    <option value="">Elige…</option>{periods.map(p => <option key={p.start} value={p.start}>{p.text}</option>)}</select>;
 }
 
 const FREQ: Record<string, { label: string; cls: string }> = {

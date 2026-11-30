@@ -88,3 +88,19 @@ export function periodsBetween(cfg: ScheduleConfig, from: string, to: string): P
   }
   return res;
 }
+
+/** Número del periodo en el año de su fecha de pago: quincenas 1–24, semanas 1–52 (a veces 53), meses 1–12. */
+export function periodNumber(cfg: Pick<ScheduleConfig, 'frequency' | 'weeklyWeekday' | 'biweeklyDays'>, nominal: string): { n: number; year: number; label: string; short: string } {
+  const year = +nominal.slice(0, 4), m = +nominal.slice(5, 7), d = +nominal.slice(8, 10);
+  let n: number;
+  if (cfg.frequency === 'quincenal') {
+    const first = cfg.biweeklyDays?.[0] ?? 15;
+    n = (m - 1) * 2 + (d <= Math.min(first, daysInMonth(year, m - 1)) ? 1 : 2);
+  } else if (cfg.frequency === 'semanal') {
+    // cuántas veces ha caído ese día de pago desde el 1 de enero
+    n = Math.floor((toMs(nominal) - toMs(`${year}-01-01`)) / (7 * DAY)) + 1;
+  } else n = m;
+  const word = cfg.frequency === 'quincenal' ? 'Quincena' : cfg.frequency === 'semanal' ? 'Semana' : 'Mes';
+  const letter = cfg.frequency === 'quincenal' ? 'Q' : cfg.frequency === 'semanal' ? 'S' : 'M';
+  return { n, year, label: `${word} ${n} · ${year}`, short: `${letter}${n}-${year}` };
+}
