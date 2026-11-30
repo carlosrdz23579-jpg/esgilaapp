@@ -403,7 +403,7 @@ function Products({ co, canCfg }: { co: string; canCfg: boolean }) {
 }
 
 // ---------------------------------------------------------------- Reglas, anualidad, formas de pago
-interface Rules { charge_from?: string; early_bps: number; sibling_bps: number; prepay_bps: number; due_day: number; surcharge1_day: number; surcharge1_bps: number; surcharge2_day: number; surcharge2_bps: number }
+interface Rules { charge_from?: string; partial_tiers?: { upTo: number; bps: number }[]; early_bps: number; sibling_bps: number; prepay_bps: number; due_day: number; surcharge1_day: number; surcharge1_bps: number; surcharge2_day: number; surcharge2_bps: number }
 function Rules({ co, canCfg }: { co: string; canCfg: boolean }) {
   const [r, setR] = useState<Rules | null>(null); const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
   const [fees, setFees] = useState<{ id: string; year: number; amount_cents: number }[]>([]); const [fee, setFee] = useState({ year: String(new Date().getFullYear() + 1), amount: '' });
@@ -434,9 +434,11 @@ function Rules({ co, canCfg }: { co: string; canCfg: boolean }) {
   }
   async function toggleMethod(id: string, is_active: boolean) { const { error } = await supabase.from('payment_methods').update({ is_active }).eq('id', id); if (error) setMsg({ ok: false, t: error.message }); else load(); }
   if (!r) return null;
-  const pctIn = (k: Exclude<keyof Rules, "charge_from">) => <input type="number" step="0.5" min={0} max={100} disabled={!canCfg} className="w-16 rounded border px-2 py-1"
+  const tiers = r.partial_tiers ?? [{ upTo: 2, bps: 2000 }, { upTo: 4, bps: 1500 }, { upTo: 6, bps: 1000 }];
+  const setTiers = (i: number, v: Partial<{ upTo: number; bps: number }>) => setR({ ...r, partial_tiers: tiers.map((t, j) => (j === i ? { ...t, ...v } : t)) });
+  const pctIn = (k: Exclude<keyof Rules, "charge_from" | "partial_tiers">) => <input type="number" step="0.5" min={0} max={100} disabled={!canCfg} className="w-16 rounded border px-2 py-1"
     value={r[k] / 100} onChange={e => setR({ ...r, [k]: Math.round(+e.target.value * 100) })} />;
-  const dayIn = (k: Exclude<keyof Rules, "charge_from">) => <input type="number" min={1} max={31} disabled={!canCfg} className="w-16 rounded border px-2 py-1" value={r[k]} onChange={e => setR({ ...r, [k]: +e.target.value })} />;
+  const dayIn = (k: Exclude<keyof Rules, "charge_from" | "partial_tiers">) => <input type="number" min={1} max={31} disabled={!canCfg} className="w-16 rounded border px-2 py-1" value={r[k]} onChange={e => setR({ ...r, [k]: +e.target.value })} />;
   return (
     <div className="space-y-4">
       <section className="space-y-2 rounded-xl bg-white p-4 text-sm shadow-sm">
@@ -448,6 +450,13 @@ function Rules({ co, canCfg }: { co: string; canCfg: boolean }) {
         <p>Desde el día {dayIn('surcharge1_day')}: {pctIn('surcharge1_bps')} % de recargo · desde el día {dayIn('surcharge2_day')}: {pctIn('surcharge2_bps')} % de recargo</p>
         <p>Hermanos (plan familiar): se suman los planes de las hermanas; {pctIn('sibling_bps')} % al plan más barato (con 3 o más, a todas menos la del plan más caro) y el pronto pago sólo al más caro. Cuenta entre sucursales.</p>
         <p>Pago por adelantado: {pctIn('prepay_bps')} % de descuento sugerido (se puede ajustar en cada pago) y el precio queda congelado esos meses.</p>
+        <div className="space-y-1">
+          <p>Mes parcial (entra a medio mes): precio ÷ clases del mes × clases que le tocan, más un recargo según cuántas clases se cobran:</p>
+          {tiers.map((t, i) => <p key={i} className="pl-4">{i === 0 ? 1 : tiers[i - 1].upTo + 1} a <input type="number" min={1} max={31} disabled={!canCfg} className="w-14 rounded border px-2 py-1" value={t.upTo}
+            onChange={e => setTiers(i, { upTo: +e.target.value })} /> clases: <input type="number" step="0.5" min={0} max={100} disabled={!canCfg} className="w-16 rounded border px-2 py-1" value={t.bps / 100}
+            onChange={e => setTiers(i, { bps: Math.round(+e.target.value * 100) })} /> % de recargo</p>)}
+          <p className="pl-4 text-xs text-slate-500">Más de {tiers.at(-1)?.upTo ?? 0} clases: sin recargo. Nunca se cobra más que el mes completo. Ej.: plan de $1,585 martes y jueves (8 clases en noviembre), entra el 18 → 3 clases × $198.13 = $594.38 + 15 % = $684.</p>
+        </div>
         <p className="text-xs text-slate-500">Quien tiene beca no lleva ningún otro descuento (ni hermanos, ni pronto pago, ni adelanto). Si paga ya con recargo (desde el primer día de recargo), ese mes pierde la beca: se cobra el plan completo más el recargo.</p>
         {canCfg && <button className={btn} onClick={saveRules}>Guardar reglas</button>}
       </section>
