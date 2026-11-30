@@ -278,12 +278,28 @@ function Events({ co, events, cats, onChanged }: { co: string; events: Ev[]; cat
     if (error) setMsg(error.message); else { setF({ name: '', date: '', end_date: '', notes: '' }); onChanged(); }
   }
   async function close(e: Ev) { await supabase.from('events').update({ is_closed: !e.is_closed }).eq('id', e.id); onChanged(); }
+  const [ed, setEd] = useState<{ id: string; name: string; date: string; end_date: string; notes: string } | null>(null);
+  async function saveEdit(ev: React.FormEvent) {
+    ev.preventDefault(); if (!ed) return; setMsg(null);
+    if (ed.end_date && ed.date && ed.end_date < ed.date) return setMsg('La fecha final no puede ser antes de la inicial.');
+    const { data, error } = await supabase.from('events').update({ name: ed.name.trim(), date: ed.date || null, end_date: ed.end_date || null, notes: ed.notes.trim() || null }).eq('id', ed.id).select('id');
+    if (error) return setMsg(error.message); if (!data?.length) return setMsg('No se guardó: sin permiso.');
+    setEd(null); onChanged();
+  }
   return (
     <div className="space-y-3">
       <div className="grid gap-3 md:grid-cols-2">{events.map(e => { const n = nums[e.id] ?? { inc: 0, exp: 0, byCat: {} }; const p = n.inc - n.exp; return (
         <div key={e.id} className={`space-y-2 rounded-2xl bg-white p-4 shadow-sm ${e.is_closed ? 'opacity-70' : ''}`}>
           <div className="flex items-start gap-2"><div><b>🎪 {e.name}</b><p className="text-xs text-slate-500">{e.date ?? 'sin fecha'}{e.end_date ? ` a ${e.end_date}` : ''}{e.is_closed ? ' · cerrado' : ''}</p></div>
-            {canEdit && <button className="ml-auto text-xs text-slate-500" onClick={() => close(e)}>{e.is_closed ? 'Reabrir' : 'Cerrar evento'}</button>}</div>
+            {canEdit && <span className="ml-auto space-x-3 text-xs"><button className="text-brand" onClick={() => setEd({ id: e.id, name: e.name, date: e.date ?? '', end_date: e.end_date ?? '', notes: e.notes ?? '' })}>Editar</button>
+              <button className="text-slate-500" onClick={() => close(e)}>{e.is_closed ? 'Reabrir' : 'Cerrar evento'}</button></span>}</div>
+          {ed?.id === e.id && <form onSubmit={saveEdit} className="grid gap-2 rounded-xl border p-2 sm:grid-cols-3">
+            <label className="text-xs sm:col-span-3">Nombre<input required className={`${field} block w-full`} value={ed.name} onChange={x => setEd({ ...ed, name: x.target.value })} /></label>
+            <label className="text-xs">Fecha<input type="date" className={`${field} block w-full`} value={ed.date} onChange={x => setEd({ ...ed, date: x.target.value })} /></label>
+            <label className="text-xs">Hasta<input type="date" className={`${field} block w-full`} value={ed.end_date} onChange={x => setEd({ ...ed, end_date: x.target.value })} /></label>
+            <label className="text-xs">Notas<input className={`${field} block w-full`} value={ed.notes} onChange={x => setEd({ ...ed, notes: x.target.value })} /></label>
+            <div className="flex gap-2 sm:col-span-3"><button className={btn}>Guardar</button><button type="button" className="text-sm text-slate-500" onClick={() => setEd(null)}>Cancelar</button></div>
+          </form>}
           <div className="grid grid-cols-3 gap-2 text-center text-sm">
             <div className="rounded-xl bg-green-50 p-2"><p className="text-xs text-slate-500">Ingresos</p><b>{money(n.inc)}</b></div>
             <div className="rounded-xl bg-red-50 p-2"><p className="text-xs text-slate-500">Gastos</p><b>{money(n.exp)}</b></div>
