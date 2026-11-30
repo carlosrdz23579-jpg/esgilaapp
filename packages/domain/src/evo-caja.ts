@@ -140,3 +140,23 @@ export function eventNameFrom(name: string): string | null {
   const small = new Set(['de', 'del', 'la', 'y']);
   return m[1].toLowerCase().replace(/\s+/g, ' ').split(' ').map((w, i) => (i > 0 && small.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
 }
+
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+/** Fecha del evento según su nombre: "Intramural 22 de Marzo" (año de las ventas) → "2026-03-22"; "Copa Agot" → null. */
+export function eventDateFrom(name: string, year: number): string | null {
+  const m = name.toLowerCase().match(/(\d{1,2})\s+de\s+([a-záéíóú]+)(?:\s+(?:de\s+)?(\d{4}))?/);
+  if (!m) return null;
+  const mi = MESES.findIndex(x => x.startsWith(m[2].slice(0, 3)));
+  if (mi < 0) return null;
+  return `${m[3] ?? year}-${String(mi + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+}
+/** Palabra que agrupa eventos del mismo tipo cuando el concepto es general ("Leotardo y moño Intramurales" → "intramural"). */
+export function eventFamily(name: string): string | null {
+  const m = name.toLowerCase().match(/intramural|festival|copa|curso de verano|competencia|torneo/);
+  return m ? m[0] : null;
+}
+/** El evento de la familia con la fecha más cercana igual o posterior a la venta; null si ya no hay ninguno después. */
+export function nextEvent<E extends { name: string; date: string | null }>(family: string, soldOn: string, events: E[]): E | null {
+  return events.filter(e => e.date && e.date >= soldOn && e.name.toLowerCase().includes(family))
+    .sort((a, b) => a.date!.localeCompare(b.date!))[0] ?? null;
+}

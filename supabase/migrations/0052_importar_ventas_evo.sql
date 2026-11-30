@@ -29,9 +29,11 @@ drop policy if exists evc_all on public.evo_concepts; create policy evc_all on p
   using (app.has_perm('cashbox','configure',company_id) or app.has_perm('billing','configure',company_id))
   with check (app.has_perm('cashbox','configure',company_id) or app.has_perm('billing','configure',company_id));
 grant select, insert, update on public.evo_concepts to authenticated;
+-- 'intramural': cada venta se liga al intramural siguiente a su fecha (el concepto de EVO es general)
+alter table public.evo_concepts add column if not exists event_auto text;
 
 -- p_rows: [{ evo_sale_id, client_id, client_name, sold_at (timestamptz), seller, description, kind ('contrato'|'servicio'),
---            month (yyyy-mm-01), total_cents, payments: [{ ref, paid_at, method, amount_cents, installment }] }]
+--            month (yyyy-mm-01), total_cents, event_id (opcional, por venta), payments: [{ ref, paid_at, method, amount_cents, installment }] }]
 create or replace function public.import_evo_sales(p_company uuid, p_rows jsonb)
 returns jsonb language plpgsql security definer set search_path = public, app as $$
 declare r jsonb; p jsonb; st uuid; sale uuid; fol int; c public.evo_concepts; sub uuid; pm uuid; lkind text; mon date; nm int; k int; tot bigint; part bigint;
@@ -88,7 +90,7 @@ begin
                 case when lkind = 'anualidad' then extract(year from coalesce(mon, (r->>'sold_at')::timestamptz::date))::int end,
                 greatest(coalesce((r->>'qty')::numeric, 1), 1), r->>'description', (r->>'total_cents')::bigint, (r->>'total_cents')::bigint,
                 jsonb_strip_nulls(jsonb_build_object('evo', true, 'plan_id', c.plan_id, 'con_descuento', case when (r->>'discount')::boolean then true end)),
-                c.event_id);   -- evento, o producto que es parte de un evento (boletos, vestuario)
+                coalesce(nullif(r->>'event_id', '')::uuid, c.event_id));   -- evento, o producto que es parte de un evento (boletos, vestuario); por venta si el concepto es general
       end if;
       n_sales := n_sales + 1;
     else

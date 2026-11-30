@@ -76,3 +76,16 @@ test('evento al que pertenece un producto', async () => {
   assert.equal(eventNameFrom('Leotardo Curso de Verano 2026'), 'Curso de Verano 2026');
   assert.equal(eventNameFrom('Flores Chicas'), null);
 });
+
+test('leotardos de intramurales al intramural siguiente', async () => {
+  const { eventDateFrom, eventFamily, nextEvent } = await import('./evo-caja.ts');
+  assert.equal(eventDateFrom('Intramural 22 de Marzo', 2026), '2026-03-22');
+  assert.equal(eventDateFrom('Intramural 27 de Septiembre 2026', 2025), '2026-09-27');
+  assert.equal(eventDateFrom('Copa Agot', 2026), null);
+  assert.equal(eventFamily('Leotardo y moño Intramurales Gimnasia Regular y Telas'), 'intramural');
+  const evs = [{ name: 'Intramural 14 de Junio', date: '2026-06-14' }, { name: 'Intramural 22 de Marzo', date: '2026-03-22' }, { name: 'Intramural 27 de Septiembre 2026', date: '2026-09-27' }, { name: 'Copa X', date: '2026-04-01' }];
+  assert.equal(nextEvent('intramural', '2026-02-10', evs)?.date, '2026-03-22');
+  assert.equal(nextEvent('intramural', '2026-03-22', evs)?.date, '2026-03-22');
+  assert.equal(nextEvent('intramural', '2026-03-23', evs)?.date, '2026-06-14');
+  assert.equal(nextEvent('intramural', '2026-10-01', evs), null);
+});

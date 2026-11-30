@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { formatMXN } from '../lib/money';
-import { parseEvoCaja, suggestPlan, planFromEvo, serviceKind, eventNameFrom, type EvoCaja } from '@domain/evo-caja';
+import { parseEvoCaja, suggestPlan, planFromEvo, serviceKind, eventNameFrom, eventDateFrom, eventFamily, nextEvent, type EvoCaja } from '@domain/evo-caja';
 
 // Importar el reporte de CAJA de EVO: cada venta con sus cobros. Crea las cuentas que falten con su código de EVO.
 const field = 'rounded-lg border border-slate-200 px-2 py-1 text-sm';
 const money = (c: number) => formatMXN(Math.round(c));
 interface Plan { id: string; discipline: string; name: string; hours_per_week: number | null }
 interface Prod { id: string; name: string }
-interface Ev { id: string; name: string }
-interface Map_ { target: string; plan_id: string | null; product_id: string | null; event_id: string | null; event_new?: string | null }
+interface Ev { id: string; name: string; date: string | null }
+interface Map_ { target: string; plan_id: string | null; product_id: string | null; event_id: string | null; event_new?: string | null; event_auto?: string | null }
 const TARGETS: [string, string][] = [['plan', 'Plan (mensualidad)'], ['anualidad', 'Anualidad'], ['producto', 'Producto'], ['evento', 'Evento'], ['otro', 'Otro (recargo, cambio de plan, etc.)']];
 
 // NEW = "agregar al catálogo" al importar (plan, producto o evento que todavía no existe)
@@ -27,6 +27,9 @@ function guess(kind: string, name: string, plans: Plan[], prods: Prod[], events:
   const p = prods.find(x => same(x.name, name));
   if (p || k.target === 'producto') {
     // un producto puede ser parte de un evento (boletos y vestuario del festival): se liga para la utilidad del evento
+    // concepto general sin fecha ("Leotardo y moño Intramurales"): cada venta va al evento de ese tipo que sigue a su fecha
+    const fam = eventFamily(name);
+    if (fam && !eventDateFrom(name, 2000) && !/\d{4}/.test(name)) return { ...none, target: 'producto', product_id: p?.id ?? NEW, event_auto: fam };
     const evName = eventNameFrom(name); const ev = evName ? events.find(x => same(x.name, evName)) : undefined;
     return { ...none, target: 'producto', product_id: p?.id ?? NEW, event_id: ev?.id ?? (evName ? NEW : null), event_new: ev ? null : evName };
   }
@@ -41,7 +44,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
   useEffect(() => {
     Promise.all([supabase.from('plans').select('id,discipline,name,hours_per_week').eq('company_id', co).order('discipline').order('name'),
       supabase.from('products').select('id,name').eq('company_id', co).is('deleted_at', null).order('name'),
-      supabase.from('events').select('id,name').eq('company_id', co).order('date', { ascending: false }),
+      supabase.from('events').select('id,name,date').eq('company_id', co).order('date', { ascending: false }),
       supabase.from('evo_concepts').select('*').eq('company_id', co)]).then(([p, pr, e, m]) => {
       setPlans((p.data as Plan[]) ?? []); setProds((pr.data as Prod[]) ?? []); setEvents((e.data as Ev[]) ?? []);
       const saved: Record<string, Map_> = {}; for (const x of (m.data ?? []) as (Map_ & { description: string })[]) saved[x.description] = x;
@@ -89,7 +92,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
   const toCreate = concepts.filter(([d]) => { const m = map[d]; return m && ((m.target === 'plan' && m.plan_id === NEW) || (m.target === 'producto' && (m.product_id === NEW || m.event_id === NEW)) || (m.target === 'evento' && m.event_id === NEW)); });
 
   // Agrega al catálogo lo que no existe: planes (con su disciplina y horas), productos (con su precio promedio) y eventos.
-  async function createMissing(): Promise<Record<string, Map_> | string> {
+  async function createMissing(): Promise<{ map: Record<string, Map_>; events: Ev[] } | string> {
     const out = { ...map };
     const hp = await supabase.from('hour_prices').select('hours,price_cents').eq('company_id', co);
     const tableHours = new Set(((hp.data ?? []) as { hours: number; price_cents: number | null }[]).filter(x => x.price_cents !== null).map(x => Number(x.hours)));
@@ -113,7 +116,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
         if (m.event_id === NEW && m.event_new) {
           let ev = newEvents.find(e => same(e.name, m.event_new!));
           if (!ev) {
-            const r = await supabase.from('events').insert({ company_id: co, name: m.event_new, date: x.last.slice(0, 10), notes: 'Creado al importar de EVO' }).select('id,name').single();
+            const r = await supabase.from('events').insert({ company_id: co, name: m.event_new, date: eventDateFrom(m.event_new, +x.first.slice(0, 4)) ?? x.last.slice(0, 10), notes: 'Creado al importar de EVO' }).select('id,name,date').single();
             if (r.error) return `Evento "${m.event_new}": ${r.error.message}`;
             ev = r.data as Ev; newEvents = [...newEvents, ev];
           }
@@ -129,7 +132,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
       } else if (m.target === 'evento') {
         let ev = newEvents.find(e => same(e.name, d));
         if (!ev) {
-          const r = await supabase.from('events').insert({ company_id: co, name: d, date: x.last.slice(0, 10), notes: 'Creado al importar de EVO' }).select('id,name').single();
+          const r = await supabase.from('events').insert({ company_id: co, name: d, date: eventDateFrom(d, +x.first.slice(0, 4)) ?? x.last.slice(0, 10), notes: 'Creado al importar de EVO' }).select('id,name,date').single();
           if (r.error) return `Evento "${d}": ${r.error.message}`;
           ev = r.data as Ev; newEvents = [...newEvents, ev];
         }
@@ -138,7 +141,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
       out[d] = m;
     }
     setPlans(newPlans); setProds(newProds); setEvents(newEvents); setMap(out);
-    return out;
+    return { map: out, events: newEvents };
   }
   const missing = concepts.filter(([d]) => { const m = map[d]; return !m || (m.target === 'producto' && !m.product_id) || (m.target === 'evento' && !m.event_id); });
 
@@ -147,23 +150,33 @@ export default function EvoSalesImport({ co }: { co: string }) {
     if (!rep) return;
     if (!confirm(`Se importarán ${rep.sales.length} ventas (${money(tot!.total)}, cobrado ${money(tot!.paid)}, adeudo ${money(tot!.owed)}).${toCreate.length ? ` Antes se agregan ${toCreate.length} planes, productos o eventos nuevos al catálogo.` : ''} Las ventas que ya se importaron antes no se duplican; solo se agregan sus cobros nuevos. ¿Continuar?`)) return;
     setMsg(null); setBusy('Agregando al catálogo lo que falta…');
-    const created = await createMissing();
-    if (typeof created === 'string') { setBusy(null); return setMsg(created); }
+    const made = await createMissing();
+    if (typeof made === 'string') { setBusy(null); return setMsg(made); }
+    const created = made.map;
+    // Conceptos generales (p. ej. leotardos de intramurales): cada venta al evento de ese tipo que sigue a su fecha
+    let unlinked = 0;
+    const evFor = (s: EvoCaja['sales'][number]) => {
+      const fam = created[s.description]?.event_auto; if (!fam) return undefined;
+      const ev = nextEvent(fam, s.sold_at.slice(0, 10), made.events); if (!ev) unlinked++;
+      return ev?.id;
+    };
     setBusy('Guardando conceptos…');
     const fx = (v: string | null) => (v === NEW ? null : v);
     const { error: e1 } = await supabase.from('evo_concepts').upsert(concepts.map(([d]) => ({ company_id: co, description: d, target: created[d].target,
       plan_id: created[d].target === 'plan' ? fx(created[d].plan_id) : null, product_id: created[d].target === 'producto' ? fx(created[d].product_id) : null,
-      event_id: ['evento', 'producto'].includes(created[d].target) ? fx(created[d].event_id) : null, updated_at: new Date().toISOString() })), { onConflict: 'company_id,description' });
+      event_id: ['evento', 'producto'].includes(created[d].target) && !created[d].event_auto ? fx(created[d].event_id) : null,
+      event_auto: created[d].target === 'producto' ? created[d].event_auto ?? null : null, updated_at: new Date().toISOString() })), { onConflict: 'company_id,description' });
     if (e1) { setBusy(null); return setMsg(e1.message); }
     const acc = { sales: 0, new_students: 0, payments: 0, skipped: 0, warnings: [...rep.warnings] };
     const B = 150;
     for (let i = 0; i < rep.sales.length; i += B) {
       setBusy(`Importando ${Math.min(i + B, rep.sales.length)} de ${rep.sales.length}…`);
-      const batch = rep.sales.slice(i, i + B).map(({ paid_cents: _p, owed_cents: _o, ...s }) => s);
+      const batch = rep.sales.slice(i, i + B).map(full => { const { paid_cents: _p, owed_cents: _o, ...s } = full; return { ...s, event_id: evFor(full) }; });
       const { data, error } = await supabase.rpc('import_evo_sales', { p_company: co, p_rows: batch });
       if (error) { setBusy(null); setResult(acc); return setMsg(`Se detuvo en la venta ${i + 1}: ${error.message}. Lo anterior ya quedó guardado; puedes volver a subir el archivo y seguirá donde se quedó.`); }
       const d = data as typeof acc; acc.sales += d.sales; acc.new_students += d.new_students; acc.payments += d.payments; acc.skipped += d.skipped; acc.warnings.push(...d.warnings);
     }
+    if (unlinked) acc.warnings.unshift(`${unlinked} ventas de conceptos generales (p. ej. leotardos de intramurales) son posteriores al último evento de ese tipo y quedaron sin evento.`);
     setBusy(null); setResult(acc); setKnown(new Set(concepts.map(([d]) => d)));
   }
 
@@ -205,9 +218,10 @@ export default function EvoSalesImport({ co }: { co: string }) {
                   {m.target === 'producto' && <select className={`${field} ${m.product_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.product_id ?? ''} onChange={e => set(d, { product_id: e.target.value || null })}>
                     <option value={NEW}>➕ Agregar producto ({money(x.total / Math.max(1, x.pieces))} c/u)</option>
                     {prods.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
-                  {m.target === 'producto' && <select title="¿Es parte de un evento?" className={`${field} mt-1 block ${m.event_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.event_id ?? ''}
-                    onChange={e => { const v = e.target.value; set(d, v.startsWith('new:') ? { event_id: NEW, event_new: v.slice(4) } : { event_id: v || null, event_new: null }); }}>
+                  {m.target === 'producto' && <select title="¿Es parte de un evento?" className={`${field} mt-1 block ${m.event_id === NEW || m.event_auto ? 'border-green-400 bg-green-50' : ''}`} value={m.event_auto ? `auto:${m.event_auto}` : m.event_id ?? ''}
+                    onChange={e => { const v = e.target.value; set(d, v.startsWith('auto:') ? { event_auto: v.slice(5), event_id: null, event_new: null } : v.startsWith('new:') ? { event_id: NEW, event_new: v.slice(4), event_auto: null } : { event_id: v || null, event_new: null, event_auto: null }); }}>
                     <option value="">Sin evento</option>
+                    {eventFamily(d) && <option value={`auto:${eventFamily(d)}`}>🎪 Cada venta al {eventFamily(d)} siguiente a su fecha</option>}
                     {(() => { const nm = m.event_new ?? eventNameFrom(d); return nm && !events.some(e => same(e.name, nm)) ? <option value={m.event_id === NEW ? NEW : `new:${nm}`}>🎪 ➕ Parte de: {nm} (nuevo)</option> : null; })()}
                     {events.map(p => <option key={p.id} value={p.id}>🎪 Parte de: {p.name}</option>)}</select>}
                   {m.target === 'evento' && <select className={`${field} ${m.event_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.event_id ?? ''} onChange={e => set(d, { event_id: e.target.value || null })}>
