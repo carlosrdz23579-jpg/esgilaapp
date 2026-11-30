@@ -5,6 +5,7 @@ import { parseCheckerSheet, mergeReports, RAW_SHEET_NAMES, type CheckerReport } 
 import WorkSchedulePanel from './WorkSchedule';
 import { suggestWeekly, ISSUE_LABEL, type ReviewKind, type ReviewedDay } from '@domain/attendance';
 import { loadAttendance, addDays, type EmpLite, type EmpAttendance } from '../lib/attendanceData';
+import { numberedPeriods, useSchedules } from '../lib/payPeriods';
 import { usePersisted } from '../lib/usePersisted';
 import { Modal, TimeSelect } from './ui';
 
@@ -155,7 +156,12 @@ function Review({ companyId }: { companyId: string }) {
   const t = new Date().toLocaleDateString('en-CA');
   // Se recuerda todo: al volver, quedas donde estabas (fechas, filtro y la persona abierta).
   const [range, setRange] = usePersisted<{ from: string; to: string } | null>(`asistencia:rango:${companyId}`, null);
-  const from = range?.from ?? addDays(t, -15), to = range?.to ?? addDays(t, -1);
+  // Nóminas de la sucursal: el día de pago no entra en esa quincena (se paga en la siguiente)
+  const scheds = useSchedules(companyId);
+  const periods = useMemo(() => numberedPeriods(scheds, { id: '', department_id: null, group_id: null }, addDays(t, -120), addDays(t, 20)), [scheds, t]);
+  const curPeriod = periods.find(p => p.payDate >= t) ?? periods.at(-1);
+  const from = range?.from ?? curPeriod?.start ?? addDays(t, -15), to = range?.to ?? curPeriod?.end ?? addDays(t, -1);
+  const selPeriod = periods.find(p => p.start === from && p.end === to)?.start ?? '';
   const setFrom = (v: string) => setRange({ from: v, to }); const setTo = (v: string) => setRange({ from, to: v });
   const [onlyPending, setOnlyPending] = usePersisted('asistencia:soloPendiente', true);
   const [openId, setOpenId] = usePersisted<string | null>(`asistencia:abierto:${companyId}`, null);
@@ -165,7 +171,7 @@ function Review({ companyId }: { companyId: string }) {
 
   useEffect(() => {
     supabase.from('checker_imports').select('from_date,to_date').order('created_at', { ascending: false }).limit(1)
-      .then(({ data }) => { const r = data?.[0]; if (r) { setLastImport(r); if (!range) setRange({ from: r.from_date, to: r.to_date }); } });
+      .then(({ data }) => { const r = data?.[0]; if (r) setLastImport(r); });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyId]);
 
@@ -191,12 +197,17 @@ function Review({ companyId }: { companyId: string }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end gap-3 rounded-xl bg-white p-4 shadow-sm">
+        {periods.length > 0 && <label className="text-xs">Nómina<select className={`${field} block`} value={selPeriod} onChange={e => { const p = periods.find(x => x.start === e.target.value); if (p) setRange({ from: p.start, to: p.end }); }}>
+          <option value="">Fechas a mano</option>{[...periods].reverse().map(p => <option key={p.start} value={p.start}>{p.text}</option>)}</select></label>}
         <label className="text-xs">Desde<input type="date" className={`${field} block`} value={from} onChange={e => setFrom(e.target.value)} /></label>
         <label className="text-xs">Hasta<input type="date" className={`${field} block`} value={to} onChange={e => setTo(e.target.value)} /></label>
         <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={onlyPending} onChange={e => setOnlyPending(e.target.checked)} />Solo con pendientes</label>
         <span className="ml-auto text-right text-sm">{loading ? 'Calculando…' : <>
           {totals === 0 ? '✅ Sin excepciones pendientes' : <b className="text-amber-700">{totals} excepción(es) pendiente(s)</b>}
           {noSchedule > 0 && <span className="block text-xs text-amber-700">{noSchedule} persona(s) sin horario base</span>}</>}</span>
+        {!selPeriod && (() => { const pd = periods.find(p => p.payDate >= from && p.payDate <= to && p.payDate > p.end); const pp = pd && periods.find(p => p.payDate === pd.payDate);
+          return pd && pp ? <span className="w-full rounded-lg bg-amber-50 p-2 text-xs text-amber-800">El rango incluye el {pd.payDate.slice(8)}/{pd.payDate.slice(5, 7)}, día de pago: ese día se paga en la nómina siguiente, no en {pp.label}.
+            <button className="ml-2 font-semibold underline" onClick={() => setRange({ from: pp.start, to: pp.end })}>Ver solo {pp.label} (del {pp.start.slice(8)}/{pp.start.slice(5, 7)} al {pp.end.slice(8)}/{pp.end.slice(5, 7)})</button></span> : null; })()}
         {lastImport && <span className="w-full text-xs text-slate-400">Último reporte subido: {lastImport.from_date} al {lastImport.to_date}</span>}
       </div>
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
