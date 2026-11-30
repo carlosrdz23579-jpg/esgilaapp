@@ -40,6 +40,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
   const [rep, setRep] = useState<EvoCaja | null>(null); const [file, setFile] = useState(''); const [msg, setMsg] = useState<string | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]); const [prods, setProds] = useState<Prod[]>([]); const [events, setEvents] = useState<Ev[]>([]);
   const [map, setMap] = useState<Record<string, Map_>>({}); const [known, setKnown] = useState<Set<string>>(new Set());
+  const [grace, setGrace] = useState(30);   // días después del evento que todavía cuentan para él
   const [busy, setBusy] = useState<string | null>(null); const [result, setResult] = useState<{ sales: number; new_students: number; payments: number; skipped: number; warnings: string[] } | null>(null);
   useEffect(() => {
     Promise.all([supabase.from('plans').select('id,discipline,name,hours_per_week').eq('company_id', co).order('discipline').order('name'),
@@ -157,7 +158,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
     let unlinked = 0;
     const evFor = (s: EvoCaja['sales'][number]) => {
       const fam = created[s.description]?.event_auto; if (!fam) return undefined;
-      const ev = nextEvent(fam, s.sold_at.slice(0, 10), made.events); if (!ev) unlinked++;
+      const ev = nextEvent(fam, s.sold_at.slice(0, 10), made.events, grace); if (!ev) unlinked++;
       return ev?.id;
     };
     setBusy('Guardando conceptos…');
@@ -203,6 +204,9 @@ export default function EvoSalesImport({ co }: { co: string }) {
         </div>
         <div className="rounded-2xl bg-white p-4 shadow-sm">
           <h4 className="mb-1 text-sm font-semibold">¿A qué corresponde cada concepto de EVO?</h4>
+          {concepts.some(([d]) => map[d]?.event_auto) && <p className="mb-2 rounded-lg bg-slate-50 p-2 text-xs">🎪 Conceptos generales (leotardos de intramurales): cada venta va al evento siguiente a su fecha, y lo pagado hasta
+            <select className={`${field} mx-1`} value={grace} onChange={e => setGrace(+e.target.value)}>{[0, 15, 30, 45].map(n => <option key={n} value={n}>{n}</option>)}</select>
+            días <b>después</b> de un evento todavía cuenta para ese evento.</p>}
           <p className="mb-2 text-xs text-slate-500">Los contratos se ligan al plan (por horas y disciplina). Lo que no existe se marca <span className="rounded bg-green-50 px-1 text-green-700">➕ Agregar</span> y se da de alta al importar: los planes con su disciplina y horas (precio de la tabla por horas, o el promedio que se cobró), los productos con el precio promedio y los eventos con su fecha. Lo que elijas se recuerda para la próxima importación.{toCreate.length ? ` Se agregarán ${toCreate.length}.` : ''}{missing.length ? ` Faltan ${missing.length} por definir.` : ''}</p>
           <div className="max-h-[28rem] overflow-y-auto"><table className="w-full text-sm">
             <thead className="sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-2 py-1">Concepto en EVO</th><th className="px-2 py-1 text-right">Ventas</th><th className="px-2 py-1">Es</th><th className="px-2 py-1">Cuál</th></tr></thead>

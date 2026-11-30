@@ -155,8 +155,10 @@ export function eventFamily(name: string): string | null {
   const m = name.toLowerCase().match(/intramural|festival|copa|curso de verano|competencia|torneo/);
   return m ? m[0] : null;
 }
-/** El evento de la familia con la fecha más cercana igual o posterior a la venta; null si ya no hay ninguno después. */
-export function nextEvent<E extends { name: string; date: string | null }>(family: string, soldOn: string, events: E[]): E | null {
-  return events.filter(e => e.date && e.date >= soldOn && e.name.toLowerCase().includes(family))
+/** El evento de la familia con la fecha más cercana igual o posterior a la venta; null si ya no hay ninguno después.
+ *  graceDays: lo pagado hasta esos días DESPUÉS de un evento todavía cuenta para ese evento (leotardos que se pagan tarde). */
+export function nextEvent<E extends { name: string; date: string | null }>(family: string, soldOn: string, events: E[], graceDays = 0): E | null {
+  const from = new Date(Date.parse(soldOn + 'T12:00:00Z') - graceDays * 86400000).toISOString().slice(0, 10);
+  return events.filter(e => e.date && e.date >= from && e.name.toLowerCase().includes(family))
     .sort((a, b) => a.date!.localeCompare(b.date!))[0] ?? null;
 }

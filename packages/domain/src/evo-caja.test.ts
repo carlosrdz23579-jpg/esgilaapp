@@ -89,3 +89,12 @@ test('leotardos de intramurales al intramural siguiente', async () => {
   assert.equal(nextEvent('intramural', '2026-03-23', evs)?.date, '2026-06-14');
   assert.equal(nextEvent('intramural', '2026-10-01', evs), null);
 });
+
+test('margen después del evento', async () => {
+  const { nextEvent } = await import('./evo-caja.ts');
+  const evs = [{ name: 'Intramural 15 de Julio', date: '2026-07-15' }, { name: 'Intramural 27 de Septiembre', date: '2026-09-27' }];
+  assert.equal(nextEvent('intramural', '2026-08-10', evs, 30)?.date, '2026-07-15');
+  assert.equal(nextEvent('intramural', '2026-08-20', evs, 30)?.date, '2026-09-27');
+  assert.equal(nextEvent('intramural', '2026-08-10', evs, 15)?.date, '2026-09-27');
+  assert.equal(nextEvent('intramural', '2026-10-20', evs, 30)?.date, '2026-09-27');
+});
