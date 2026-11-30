@@ -68,3 +68,11 @@ test('plan y servicio nuevos a partir del nombre de EVO', async () => {
   assert.equal(serviceKind('RECARGO 5%').target, 'otro'); assert.equal(serviceKind('ANUALIDAD').target, 'anualidad');
   assert.deepEqual(serviceKind('8 Boletos festival de navidad 2026'), { target: 'producto', category: 'evento' });
 });
+
+test('evento al que pertenece un producto', async () => {
+  const { eventNameFrom } = await import('./evo-caja.ts');
+  assert.equal(eventNameFrom('8 Boletos festival de navidad 2026, uso y participación Teatro'), 'Festival de Navidad 2026');
+  assert.equal(eventNameFrom('Vestuario Festival de Navidad 2026'), 'Festival de Navidad 2026');
+  assert.equal(eventNameFrom('Leotardo Curso de Verano 2026'), 'Curso de Verano 2026');
+  assert.equal(eventNameFrom('Flores Chicas'), null);
+});

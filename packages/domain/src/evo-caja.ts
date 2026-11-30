@@ -132,3 +132,11 @@ export function serviceKind(name: string): { target: 'evento' | 'producto' | 'an
   if (/festival|intramural|copa|curso|competencia|torneo|juez|vi[aá]ticos|exhibici|campamento/.test(n)) return { target: 'evento' };
   return { target: 'producto', category: 'servicio' };
 }
+
+/** Evento al que pertenece un producto o servicio por su nombre: "8 Boletos festival de navidad 2026, uso…" → "Festival de Navidad 2026". */
+export function eventNameFrom(name: string): string | null {
+  const m = name.match(/(festival(?:\s+de)?\s+[a-záéíóúñ]+(?:\s+\d{4})?|intramurales?(?:\s+\d{1,2}\s+de\s+[a-záéíóúñ]+(?:\s+\d{4})?)?|copa\s+[a-záéíóúñ]+(?:\s+\d{4})?|curso\s+de\s+verano(?:\s+\d{4})?)/i);
+  if (!m) return null;
+  const small = new Set(['de', 'del', 'la', 'y']);
+  return m[1].toLowerCase().replace(/\s+/g, ' ').split(' ').map((w, i) => (i > 0 && small.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+}

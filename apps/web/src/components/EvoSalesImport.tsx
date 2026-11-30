@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { formatMXN } from '../lib/money';
-import { parseEvoCaja, suggestPlan, planFromEvo, serviceKind, type EvoCaja } from '@domain/evo-caja';
+import { parseEvoCaja, suggestPlan, planFromEvo, serviceKind, eventNameFrom, type EvoCaja } from '@domain/evo-caja';
 
 // Importar el reporte de CAJA de EVO: cada venta con sus cobros. Crea las cuentas que falten con su código de EVO.
 const field = 'rounded-lg border border-slate-200 px-2 py-1 text-sm';
@@ -9,7 +9,7 @@ const money = (c: number) => formatMXN(Math.round(c));
 interface Plan { id: string; discipline: string; name: string; hours_per_week: number | null }
 interface Prod { id: string; name: string }
 interface Ev { id: string; name: string }
-interface Map_ { target: string; plan_id: string | null; product_id: string | null; event_id: string | null }
+interface Map_ { target: string; plan_id: string | null; product_id: string | null; event_id: string | null; event_new?: string | null }
 const TARGETS: [string, string][] = [['plan', 'Plan (mensualidad)'], ['anualidad', 'Anualidad'], ['producto', 'Producto'], ['evento', 'Evento'], ['otro', 'Otro (recargo, cambio de plan, etc.)']];
 
 // NEW = "agregar al catálogo" al importar (plan, producto o evento que todavía no existe)
@@ -22,10 +22,15 @@ function guess(kind: string, name: string, plans: Plan[], prods: Prod[], events:
     const found = suggestPlan(name, plans) ?? plans.find(p => same(p.discipline, np.discipline) && same(p.name, np.name));
     return { ...none, target: 'plan', plan_id: found?.id ?? NEW };
   }
-  const p = prods.find(x => same(x.name, name)); if (p) return { ...none, target: 'producto', product_id: p.id };
   const e = events.find(x => same(x.name, name)); if (e) return { ...none, target: 'evento', event_id: e.id };
   const k = serviceKind(name);
-  return { ...none, target: k.target, product_id: k.target === 'producto' ? NEW : null, event_id: k.target === 'evento' ? NEW : null };
+  const p = prods.find(x => same(x.name, name));
+  if (p || k.target === 'producto') {
+    // un producto puede ser parte de un evento (boletos y vestuario del festival): se liga para la utilidad del evento
+    const evName = eventNameFrom(name); const ev = evName ? events.find(x => same(x.name, evName)) : undefined;
+    return { ...none, target: 'producto', product_id: p?.id ?? NEW, event_id: ev?.id ?? (evName ? NEW : null), event_new: ev ? null : evName };
+  }
+  return { ...none, target: k.target, event_id: k.target === 'evento' ? NEW : null };
 }
 
 export default function EvoSalesImport({ co }: { co: string }) {
@@ -81,7 +86,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
     if (v.target === 'evento' && !cur.event_id) cur.event_id = NEW;
     return { ...m, [d]: cur };
   });
-  const toCreate = concepts.filter(([d]) => { const m = map[d]; return m && ((m.target === 'plan' && m.plan_id === NEW) || (m.target === 'producto' && m.product_id === NEW) || (m.target === 'evento' && m.event_id === NEW)); });
+  const toCreate = concepts.filter(([d]) => { const m = map[d]; return m && ((m.target === 'plan' && m.plan_id === NEW) || (m.target === 'producto' && (m.product_id === NEW || m.event_id === NEW)) || (m.target === 'evento' && m.event_id === NEW)); });
 
   // Agrega al catálogo lo que no existe: planes (con su disciplina y horas), productos (con su precio promedio) y eventos.
   async function createMissing(): Promise<Record<string, Map_> | string> {
@@ -105,7 +110,16 @@ export default function EvoSalesImport({ co }: { co: string }) {
         }
         m.plan_id = pl.id;
       } else if (m.target === 'producto') {
-        let pr = newProds.find(p => same(p.name, d));
+        if (m.event_id === NEW && m.event_new) {
+          let ev = newEvents.find(e => same(e.name, m.event_new!));
+          if (!ev) {
+            const r = await supabase.from('events').insert({ company_id: co, name: m.event_new, date: x.last.slice(0, 10), notes: 'Creado al importar de EVO' }).select('id,name').single();
+            if (r.error) return `Evento "${m.event_new}": ${r.error.message}`;
+            ev = r.data as Ev; newEvents = [...newEvents, ev];
+          }
+          m.event_id = ev.id;
+        }
+        let pr = m.product_id !== NEW ? newProds.find(p => p.id === m.product_id) : newProds.find(p => same(p.name, d));
         if (!pr) {
           const r = await supabase.from('products').insert({ company_id: co, name: d, category: serviceKind(d).category ?? 'servicio', price_cents: unit }).select('id,name').single();
           if (r.error) return `Producto "${d}": ${r.error.message}`;
@@ -139,7 +153,7 @@ export default function EvoSalesImport({ co }: { co: string }) {
     const fx = (v: string | null) => (v === NEW ? null : v);
     const { error: e1 } = await supabase.from('evo_concepts').upsert(concepts.map(([d]) => ({ company_id: co, description: d, target: created[d].target,
       plan_id: created[d].target === 'plan' ? fx(created[d].plan_id) : null, product_id: created[d].target === 'producto' ? fx(created[d].product_id) : null,
-      event_id: created[d].target === 'evento' ? fx(created[d].event_id) : null, updated_at: new Date().toISOString() })), { onConflict: 'company_id,description' });
+      event_id: ['evento', 'producto'].includes(created[d].target) ? fx(created[d].event_id) : null, updated_at: new Date().toISOString() })), { onConflict: 'company_id,description' });
     if (e1) { setBusy(null); return setMsg(e1.message); }
     const acc = { sales: 0, new_students: 0, payments: 0, skipped: 0, warnings: [...rep.warnings] };
     const B = 150;
@@ -191,6 +205,11 @@ export default function EvoSalesImport({ co }: { co: string }) {
                   {m.target === 'producto' && <select className={`${field} ${m.product_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.product_id ?? ''} onChange={e => set(d, { product_id: e.target.value || null })}>
                     <option value={NEW}>➕ Agregar producto ({money(x.total / Math.max(1, x.pieces))} c/u)</option>
                     {prods.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+                  {m.target === 'producto' && <select title="¿Es parte de un evento?" className={`${field} mt-1 block ${m.event_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.event_id ?? ''}
+                    onChange={e => { const v = e.target.value; set(d, v.startsWith('new:') ? { event_id: NEW, event_new: v.slice(4) } : { event_id: v || null, event_new: null }); }}>
+                    <option value="">Sin evento</option>
+                    {(() => { const nm = m.event_new ?? eventNameFrom(d); return nm && !events.some(e => same(e.name, nm)) ? <option value={m.event_id === NEW ? NEW : `new:${nm}`}>🎪 ➕ Parte de: {nm} (nuevo)</option> : null; })()}
+                    {events.map(p => <option key={p.id} value={p.id}>🎪 Parte de: {p.name}</option>)}</select>}
                   {m.target === 'evento' && <select className={`${field} ${m.event_id === NEW ? 'border-green-400 bg-green-50' : ''}`} value={m.event_id ?? ''} onChange={e => set(d, { event_id: e.target.value || null })}>
                     <option value={NEW}>➕ Agregar evento</option>{events.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
                 </td></tr>); })}</tbody></table></div>

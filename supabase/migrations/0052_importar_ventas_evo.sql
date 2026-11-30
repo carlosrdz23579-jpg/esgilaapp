@@ -88,7 +88,7 @@ begin
                 case when lkind = 'anualidad' then extract(year from coalesce(mon, (r->>'sold_at')::timestamptz::date))::int end,
                 greatest(coalesce((r->>'qty')::numeric, 1), 1), r->>'description', (r->>'total_cents')::bigint, (r->>'total_cents')::bigint,
                 jsonb_strip_nulls(jsonb_build_object('evo', true, 'plan_id', c.plan_id, 'con_descuento', case when (r->>'discount')::boolean then true end)),
-                case when c.target = 'evento' then c.event_id end);
+                c.event_id);   -- evento, o producto que es parte de un evento (boletos, vestuario)
       end if;
       n_sales := n_sales + 1;
     else
