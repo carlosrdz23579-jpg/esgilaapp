@@ -6,7 +6,7 @@ import { computeOwed, monthName, type OwedItem } from '../lib/owed';
 const money = (c: number) => formatMXN(c);
 interface Sale { id: string; folio: number; sold_on: string; sold_at: string; total_cents: number; seller_name: string | null; cancelled_at: string | null; cancel_reason: string | null; note: string | null }
 interface Line { sale_id: string; kind: string; description: string; amount_cents: number; student_id: string | null }
-interface Pay { sale_id: string; amount_cents: number; paid_on: string; paid_at: string; is_installment: boolean; payment_method_id: string; reference: string | null }
+interface Pay { sale_id: string; amount_cents: number; paid_on: string; paid_at: string; is_installment: boolean; payment_method_id: string; reference: string | null; receipt_no?: number | null }
 interface PP { id: string; from_month: string; months: number; total_cents: number; paid_on: string; discount_bps: number; cancelled_at: string | null }
 
 export interface Balance { owed: number; pendingReceipts: number; credit: number; items: OwedItem[] }
@@ -51,6 +51,25 @@ export default function StudentAccount({ s, balance }: { s: { id: string; compan
         <Kpi label="Recibos por liquidar" value={balance ? money(balance.pendingReceipts) : '…'} />
         <Kpi label="Pagado en total" value={money(totalPaid)} />
       </div>
+
+      {(() => {
+        // De dónde sale el saldo a favor: lo pagado de más (+) y lo que se ha usado para pagar (−)
+        const folio = (id: string) => sales.find(x => x.id === id);
+        const plus = lines.filter(l => l.kind === 'saldo_favor' && l.student_id === s.id && valid.some(v => v.id === l.sale_id))
+          .map(l => ({ date: folio(l.sale_id)?.sold_on ?? '', what: `F ${folio(l.sale_id)?.folio} · ${l.description}`, amount: Number(l.amount_cents), sale: l.sale_id }));
+        const minus = pays.filter(p => methods[p.payment_method_id] === 'Saldo a favor' && valid.some(v => v.id === p.sale_id))
+          .map(p => ({ date: p.paid_on ?? folio(p.sale_id)?.sold_on ?? '', what: `Usado para pagar F ${folio(p.sale_id)?.folio}${p.receipt_no ? ` (recibo ${p.receipt_no})` : ''}`, amount: -Number(p.amount_cents), sale: p.sale_id }));
+        const mov = [...plus, ...minus].sort((x, y) => x.date.localeCompare(y.date));
+        if (!mov.length) return null;
+        let run = 0;
+        return <div className="rounded-xl border border-green-200 bg-green-50/40 p-3 text-sm">
+          <h4 className="mb-1 font-semibold">Saldo a favor: de dónde sale</h4>
+          <table className="w-full text-xs"><tbody>{mov.map((m, i) => { run += m.amount; return <tr key={i} className="border-t first:border-0">
+            <td className="py-1 pr-2 text-slate-500">{m.date}</td><td className="py-1"><button className="text-left hover:underline" onClick={() => setOpen(m.sale)}>{m.what}</button></td>
+            <td className={`py-1 text-right ${m.amount > 0 ? 'text-green-700' : 'text-slate-600'}`}>{m.amount > 0 ? '+' : '−'}{money(Math.abs(m.amount))}</td><td className="py-1 pl-3 text-right font-medium">{money(run)}</td></tr>; })}</tbody></table>
+          <p className="mt-1 text-right text-xs">Saldo a favor disponible: <b>{money(balance?.credit ?? run)}</b></p>
+        </div>;
+      })()}
 
       {balance && balance.items.length > 0 && <div className="rounded-xl border border-red-200 bg-red-50/40 p-3 text-sm">
         <h4 className="mb-1 font-semibold">Cargos pendientes al día de hoy</h4>

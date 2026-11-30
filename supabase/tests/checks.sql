@@ -1201,3 +1201,24 @@ begin
   reset role;
   raise notice 'OK: suspensiones y mes parcial';
 end $$;
+
+-- 0059: comprobantes, recibos y terminales
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        pay uuid; pf uuid; t uuid; ok boolean;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  insert into public.card_terminals (company_id, provider, name, affiliation) values (vin, 'santander', 'Terminal recepción', '9338216') returning id into t;
+  select p.id into pay from public.sale_payments p join public.sales s on s.id = p.sale_id where s.company_id = vin limit 1;
+  insert into public.proofs (company_id, target, target_id, kind, terminal_id, auth_code, amount_cents) values (vin, 'sale_payment', pay, 'tarjeta', t, '123456', 1000) returning id into pf;
+  update public.proofs set verified_at = now() where id = pf;
+  if (select verified_name from public.proofs where id = pf) is null then raise exception 'verificar'; end if;
+  ok := false; begin update public.proofs set auth_code = 'x' where id = pf; exception when others then ok := true; end;
+  if not ok then raise exception 'se editó'; end if;
+  ok := false; begin update public.proofs set voided_at = now(), void_reason = '' where id = pf; exception when others then ok := true; end;
+  if not ok then raise exception 'anuló sin motivo'; end if;
+  reset role;
+  raise notice 'OK: comprobantes';
+end $$;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ProofBox } from './Proofs';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { formatMXN, pesosToCents } from '../lib/money';
@@ -54,6 +55,7 @@ export default function Cash() {
   const active = denoms.filter(d => d.active).sort((a, b) => (a.valueCents < b.valueCents ? 1 : -1));
   const plannedTotal = plan.grand.amountCents;
   const canEdit = can('cash', 'edit');
+  const [proofs, setProofs] = useState<Record<string, number>>({});
   const dOf = (id: string) => dlv.find(d => d.employee_id === id && d.delivered);
   async function toggle(employeeId: string, method: 'efectivo' | 'transferencia', delivered: boolean) {
     setBusyId(employeeId); setMsg(null);
@@ -120,15 +122,17 @@ export default function Cash() {
 
         <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-100 uppercase text-slate-500"><tr><th className="px-3 py-2">Entregado</th><th className="px-3 py-2">Sobre</th><th className="px-3 py-2 text-right">Importe</th>
+            <thead className="bg-slate-100 uppercase text-slate-500"><tr><th className="px-3 py-2">Entregado</th><th className="px-3 py-2">Sobre</th><th className="px-3 py-2 text-right">Importe</th><th className="px-3 py-2 print:hidden">Recibo firmado</th>
               {active.map(d => <th key={d.id} className="px-2 py-2 text-right">{label(d)}</th>)}</tr></thead>
             <tbody>{[...plan.perEmployee].sort((a, b) => name(a.employeeId).localeCompare(name(b.employeeId))).map(p => (
               <tr key={p.employeeId} className={`border-t ${!p.ok ? 'bg-amber-50' : dOf(p.employeeId) ? 'bg-green-50' : ''}`}>
                 <td className="px-3 py-1.5"><Check id={p.employeeId} method="efectivo" /></td>
                 <td className="px-3 py-1.5 font-medium">{name(p.employeeId)}</td><td className="px-3 py-1.5 text-right">{formatMXN(p.amountCents)}</td>
+                <td className="px-3 py-1.5 print:hidden"><ProofBox company={companyId} t={{ target: 'payroll', runId, employeeId: p.employeeId }} kinds={['recibo_firmado', 'transferencia', 'otro']} compact onChanged={n => setProofs(x => ({ ...x, [p.employeeId]: n }))} /></td>
                 {active.map(d => <td key={d.id} className="px-2 py-1.5 text-right">{p.pieces[d.id] || ''}</td>)}
               </tr>))}
               <tr className="border-t bg-slate-50 font-semibold"><td className="px-3 py-1.5 text-xs font-normal">{cashDone.length}/{cashLines.length}</td><td className="px-3 py-1.5">Total</td><td className="px-3 py-1.5 text-right">{formatMXN(plannedTotal)}</td>
+                <td className="px-3 py-1.5 text-xs font-normal print:hidden">{plan.perEmployee.filter(p => proofs[p.employeeId]).length}/{plan.perEmployee.length} con recibo</td>
                 {active.map(d => <td key={d.id} className="px-2 py-1.5 text-right">{plan.grand.pieces[d.id] || ''}</td>)}</tr>
             </tbody>
           </table>
@@ -136,8 +140,9 @@ export default function Cash() {
 
         {transfers.length > 0 && <div className="rounded-xl bg-white p-4 text-sm shadow-sm">
           <p className="mb-1 font-medium">Por transferencia (no entran en el retiro) <span className="text-xs font-normal text-slate-500">· {trDone.length}/{transfers.length} transferidas</span></p>
-          {transfers.map(t => <p key={t.employee_id} className="flex items-center gap-2"><Check id={t.employee_id} method="transferencia" />
-            <span>{name(t.employee_id)}: <b>{formatMXN(t.net_cents)}</b> <span className="text-xs text-slate-400">pago {t.pay_date}</span></span></p>)}
+          {transfers.map(t => <div key={t.employee_id} className="grid gap-1 border-t py-1.5 sm:grid-cols-[18rem_1fr]"><p className="flex items-center gap-2"><Check id={t.employee_id} method="transferencia" />
+            <span>{name(t.employee_id)}: <b>{formatMXN(t.net_cents)}</b> <span className="text-xs text-slate-400">pago {t.pay_date}</span></span></p>
+            <ProofBox company={companyId} t={{ target: 'payroll', runId, employeeId: t.employee_id }} kinds={['transferencia', 'recibo_firmado', 'otro']} compact /></div>)}
           <p className="mt-1 text-xs text-slate-500">Total transferencias: {formatMXN(transfers.reduce((n, t) => n + t.net_cents, 0))}</p>
         </div>}
 
