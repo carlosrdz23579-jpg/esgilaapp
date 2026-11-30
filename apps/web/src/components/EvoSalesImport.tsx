@@ -259,11 +259,10 @@ function EvoDebtReview({ co }: { co: string }) {
   const [show, setShow] = useState<Row['why'] | 'todo'>('todo');
   function classify(total: number, owed: number): Pick<Row, 'why' | 'label'> {
     const pct = (b: number) => Math.abs(owed - Math.round(total * b)) <= 100;
-    if (pct(0.05)) return { why: 'pronto', label: 'Pronto pago 5 %' };
+    // Las hermanas no llevan pronto pago; si pagan tarde, el recargo se resta del 15 % (15 − 5 = 10 %, 15 − 10 = 5 %).
     if (pct(0.15)) return { why: 'hermanos', label: 'Hermanos 15 %' };
-    if (pct(1 - 0.85 * 0.95)) return { why: 'hermanos', label: 'Hermanos 15 % + pronto pago 5 %' };
-    if (pct(0.10)) return { why: 'otro', label: 'Descuento 10 %' };
-    if (pct(0.20)) return { why: 'otro', label: 'Descuento 20 %' };
+    if (pct(0.10)) return { why: 'hermanos', label: 'Hermanos 15 % − recargo 5 %' };
+    if (pct(0.05)) return { why: 'pronto', label: 'Pronto pago 5 % (o hermanos 15 % − recargo 10 %)' };
     for (const n of [4, 8, 12, 16]) for (let k = 1; k < n; k++) {
       if (Math.abs(owed - (total * k) / n) <= 100) {
         const paid = n - k;
@@ -326,7 +325,7 @@ function EvoDebtReview({ co }: { co: string }) {
         <button type="button" disabled={!!loading} className="rounded-lg border border-amber-400 bg-white px-2 py-1 hover:bg-amber-100 disabled:opacity-60" onClick={load}>{loading ?? (rows ? 'Volver a revisar' : 'Revisar ventas importadas')}</button>
       </div>
       {rows && <>
-        <div className="flex flex-wrap gap-1">{([['todo', `Todas (${rows.length})`], ['pronto', `Pronto pago (${count('pronto')})`], ['hermanos', `Hermanos (${count('hermanos')})`], ['otro', `Descuento 10/20 % (${count('otro')})`], ['parcial', `Mes parcial (${count('parcial')})`], ['adeudo', `Adeudo real (${count('adeudo')})`]] as const).map(([k, l]) =>
+        <div className="flex flex-wrap gap-1">{([['todo', `Todas (${rows.length})`], ['pronto', `Pronto pago (${count('pronto')})`], ['hermanos', `Hermanos (${count('hermanos')})`], ['parcial', `Mes parcial (${count('parcial')})`], ['adeudo', `Adeudo real (${count('adeudo')})`]] as const).map(([k, l]) =>
           <button key={k} onClick={() => setShow(k)} className={`rounded-full px-2 py-0.5 ${show === k ? 'bg-amber-600 text-white' : 'bg-white'}`}>{l}</button>)}</div>
         <div className="max-h-80 overflow-y-auto rounded bg-white text-slate-700">
           {list.map(r => <label key={r.id} className="flex items-center gap-2 border-b px-2 py-1 last:border-0">
@@ -337,7 +336,7 @@ function EvoDebtReview({ co }: { co: string }) {
           {!list.length && <p className="p-2 text-slate-400">Nada en esta lista.</p>}
         </div>
         <div className="flex items-center gap-2"><button disabled={busy || !sel.size} className="rounded-lg bg-amber-600 px-3 py-1 text-white disabled:opacity-50" onClick={convert}>Convertir {sel.size} en descuento</button>
-          <span>"Descuento 10/20 %" y "Adeudo real" no vienen marcados: revísalos y marca los que sí fueron descuento.</span></div>
+          <span>Los "Adeudo real" no vienen marcados: esos se quedan como adeudo.</span></div>
       </>}
       {msg && <p className="font-medium">{msg}</p>}
     </div>

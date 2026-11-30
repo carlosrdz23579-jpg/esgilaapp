@@ -60,7 +60,7 @@ export function evoMethod(v: unknown): string {
 export const isEarlyDiscount = (total: number, owed: number, bps: readonly number[]) => owed > 0 && bps.some(b => Math.abs(owed - Math.round((total * b) / 10000)) <= 100);
 
 export function parseEvoCaja(rows: Row[], opts: { earlyBps?: readonly number[] } = {}): EvoCaja {
-  const earlyBps = opts.earlyBps ?? [500, 1500, 1925];   // pronto pago 5 %, hermanos 15 %, ambos (1 − 0.85 × 0.95)
+  const earlyBps = opts.earlyBps ?? [500, 1500, 1000];   // pronto pago 5 %, hermanos 15 %, hermanos − recargo 5 % (las hermanas no llevan pronto pago)
   const warnings: string[] = []; let skipped = 0;
   const groups = new Map<string, Row[]>();
   for (const r of rows) {
