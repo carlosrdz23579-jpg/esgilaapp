@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { formatMXN } from '../lib/money';
 import { computeOwed, todayMx, monthName, type OwedItem } from '../lib/owed';
+import { StudentCardById } from './Students';
 
 // Avisos de pago por WhatsApp: a quién le falta pagar (adeudo) y el recordatorio de pronto pago del mes siguiente.
 // Un mensaje por familia (las hermanas van juntas). Queda registro de a quién ya se le avisó.
@@ -29,6 +30,7 @@ export default function PaymentReminders({ co }: { co: string }) {
   const [kind, setKind] = useState<Kind>('adeudo'); const [ym, setYm] = useState(nextYm());
   const [fams, setFams] = useState<Fam[] | null>(null); const [msg, setMsg] = useState<string | null>(null); const [q, setQ] = useState('');
   const [tpl, setTpl] = useState<Record<Kind, string>>(DEFAULTS); const [edit, setEdit] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
   const [days, setDays] = useState({ due: 5, sur: 6 }); const [sent, setSent] = useState<Sent[]>([]); const [hideSent, setHideSent] = useState(true);
   const sucursal = companies.find(c => c.id === co)?.trade_name ?? 'ESGILA';
   const month = kind === 'adeudo' ? todayMx().slice(0, 7) : ym;
@@ -117,6 +119,7 @@ export default function PaymentReminders({ co }: { co: string }) {
   const done = (fams ?? []).filter(f => sentOf(f)).length;
   return (
     <div className="space-y-3">
+      {openId && <StudentCardById id={openId} onClose={() => setOpenId(null)} />}
       <div className="flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 shadow-sm">
         <div className="inline-flex overflow-hidden rounded-xl border">{([['adeudo', '💸 Adeudos de hoy'], ['pronto_pago', '⏰ Pronto pago']] as const).map(([k, l]) =>
           <button key={k} onClick={() => setKind(k)} className={`px-3 py-2 text-sm ${kind === k ? 'bg-brand text-white' : ''}`}>{l}</button>)}</div>
@@ -138,7 +141,7 @@ export default function PaymentReminders({ co }: { co: string }) {
         <div className="grid gap-3 lg:grid-cols-2">{list.map(f => { const s = sentOf(f); const m = message(f); return (
           <div key={f.key} className={`space-y-2 rounded-2xl bg-white p-3 shadow-sm ${s ? 'opacity-70' : ''}`}>
             <div className="flex items-start gap-2">
-              <div className="flex-1"><b>{f.students.map(x => x.full_name).join(' · ')}</b>
+              <div className="flex-1">{f.students.map((x, k) => <span key={x.id}>{k > 0 && ' · '}<button className="font-semibold hover:text-brand hover:underline" title="Abrir ficha" onClick={() => setOpenId(x.id)}>{x.full_name}</button></span>)}
                 <p className="text-xs text-slate-500">{f.tutor ? `${f.students[0].guardian_name} · ` : ''}{f.phone ? f.phone.slice(2) : <span className="text-red-600">sin teléfono</span>}</p></div>
               <b className="text-right">{money(f.items.reduce((n, i) => n + i.amount, 0))}</b>
             </div>

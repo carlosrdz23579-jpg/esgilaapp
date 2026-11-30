@@ -822,3 +822,25 @@ function OtherBranch({ s, net, canManage, onChanged }: { s: Stu; net: number | n
     </div>
   );
 }
+
+/** La ficha de una alumna abierta desde otra pantalla (Caja, avisos de pago…): carga sus clases y la abre en ventana. */
+export function StudentCardById({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged?: () => void }) {
+  const { can } = useAuth();
+  const [d, setD] = useState<{ s: Stu; classes: Cls[]; enr: Enr[] } | null>(null); const [err, setErr] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    const rs = await supabase.from('students').select('*').eq('id', id).maybeSingle();
+    if (rs.error || !rs.data) return setErr(rs.error?.message ?? 'No encontré a la alumna.');
+    const s = rs.data as Stu;
+    const [rc, re, rp] = await Promise.all([
+      supabase.from('class_groups_v').select('*').eq('company_id', s.company_id).order('activity').order('start_time'),
+      supabase.from('student_enrollments').select('student_id,class_id,month,weekdays').eq('student_id', id),
+      supabase.from('subscription_members').select('student_id,class_id,weekdays,subscriptions!inner(start_month,end_month,cancelled_at)').eq('student_id', id).not('class_id', 'is', null).is('subscriptions.cancelled_at', null)]);
+    type PMRow = { student_id: string; class_id: string; weekdays: number[]; subscriptions: { start_month: string; end_month: string | null } };
+    const planEnr: Enr[] = ((rp.data as unknown as PMRow[]) ?? []).map(x => ({ student_id: x.student_id, class_id: x.class_id, month: '', weekdays: x.weekdays, plan: { start: x.subscriptions.start_month, end: x.subscriptions.end_month } }));
+    setD({ s, classes: (rc.data as Cls[]) ?? [], enr: [...((re.data as Enr[]) ?? []), ...planEnr] });
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
+  if (err) return <Modal title="Ficha" onClose={onClose}><p className="text-sm text-red-700">{err}</p></Modal>;
+  if (!d) return null;
+  return <StudentCard key={d.s.id} s={d.s} classes={d.classes} enr={d.enr} canNotes={can('students', 'create')} canCfg={can('students', 'configure')} onClose={onClose} onChanged={() => { load(); onChanged?.(); }} />;
+}

@@ -10,6 +10,7 @@ import { Photo } from './StudentProfile';
 import { ModuleTabs } from './ui';
 import EvoSalesImport from './EvoSalesImport';
 import PaymentReminders from './PaymentReminders';
+import { StudentCardById } from './Students';
 import { takeNavData } from '../lib/nav';
 
 const field = 'rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
@@ -440,7 +441,7 @@ function CloseCash({ session, methods, onDone }: { session: Session; methods: Me
 // ---------------------------------------------------------------- Adeudos
 function Debts({ co }: { co: string }) {
   const [rows, setRows] = useState<{ id: string; name: string; items: OwedItem[] }[] | null>(null); const [q, setQ] = useState('');
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null); const [openId, setOpenId] = useState<string | null>(null);
   useEffect(() => {
     setRows(null);
     (async () => {
@@ -461,15 +462,17 @@ function Debts({ co }: { co: string }) {
   }, [co]);
   if (!rows) return <p className="text-sm text-slate-400">Calculando adeudos…</p>;
   const list = rows.filter(r => !q || r.name.toLowerCase().includes(q.toLowerCase()));
+  const card = openId && <StudentCardById id={openId} onClose={() => setOpenId(null)} />;
   const total = rows.reduce((n, r) => n + r.items.reduce((m, i) => m + i.amount, 0), 0);
   return (
     <div className="space-y-3">
+      {card}
       <div className="flex flex-wrap items-center gap-3"><input className={field} placeholder="Buscar alumna" value={q} onChange={e => setQ(e.target.value)} />
         <span className="text-sm">{rows.length} alumnas deben <b>{money(total)}</b> hoy (con recargos del día)</span>
         <button className="ml-auto rounded-lg border px-3 py-2 text-sm print:hidden" onClick={() => window.print()}>Imprimir</button></div>
       <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
         <table className="w-full text-sm"><thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Alumna</th><th className="px-3 py-2">Debe</th><th className="px-3 py-2 text-right">Total hoy</th></tr></thead>
-          <tbody>{list.map(r => <tr key={r.id} className="border-t align-top"><td className="px-3 py-1.5 font-medium">{r.name}</td>
+          <tbody>{list.map(r => <tr key={r.id} className="border-t align-top"><td className="px-3 py-1.5 font-medium"><button className="text-left hover:text-brand hover:underline" onClick={() => setOpenId(r.id)}>{r.name}</button></td>
             <td className="px-3 py-1.5 text-xs">{r.items.map(i => <span key={i.key} className={`mr-2 inline-block ${i.overdue ? 'text-red-700' : ''}`}>{i.key.startsWith('bal|') ? i.description : i.kind === 'anualidad' ? `Anualidad ${i.year}` : `${i.kind === 'cambio_plan' ? 'Cambio de plan ' : ''}${monthName(i.month!.slice(0, 7))}`} {money(i.amount)}</span>)}</td>
             <td className="px-3 py-1.5 text-right font-semibold">{money(r.items.reduce((n, i) => n + i.amount, 0))}</td></tr>)}
             {!list.length && <tr><td colSpan={3} className="px-3 py-6 text-center text-green-700">Nadie debe.</td></tr>}</tbody></table>
