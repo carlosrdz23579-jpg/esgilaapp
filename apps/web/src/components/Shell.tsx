@@ -17,6 +17,7 @@ import Billing from './Billing';
 import Caja from './Caja';
 import Expenses from './Expenses';
 import Reports from './Reports';
+import TeacherClasses from './TeacherClasses';
 import Feedback from './Feedback';
 import Settings from './Settings';
 import ProfilePanel, { Avatar } from './ProfilePanel';
@@ -37,6 +38,7 @@ export const MODULES: Mod[] = [
   { key: 'empleados', label: 'Empleados', icon: 'users', group: 'Personal', visible: a => a.can('employees') || a.headCoachOf.length > 0 },
   { key: 'seguimiento', label: 'Seguimiento', icon: 'chart', group: 'Personal', visible: ALWAYS },   // cada quien ve al menos el suyo
   { key: 'asistencia', label: 'Asistencia (checador)', icon: 'clock', group: 'Personal', visible: a => a.can('payroll_hours') },
+  { key: 'maestros', label: 'Clases de maestros', icon: 'clock', group: 'Personal', visible: a => a.can('payroll_hours') || a.can('students', 'configure') },
   { key: 'nomina', label: 'Nómina', icon: 'receipt', group: 'Personal', visible: ALWAYS },   // cada quien ve al menos su propia nómina
   { key: 'efectivo', label: 'Calculadora de efectivo', icon: 'cash', group: 'Personal', visible: a => a.can('cash') },
   { key: 'gastos', label: 'Gastos y utilidad', icon: 'bars', group: 'Reportes', visible: a => ['view', 'edit', 'configure'].some(x => a.can('expenses', x)) },
@@ -126,7 +128,7 @@ export default function Shell() {
             {current && <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand/10 text-brand"><Icon name={current.icon} className="h-5 w-5" /></span>}
             <h2 className="text-2xl font-semibold tracking-tight">{current?.label}</h2>
           </div>
-          {current?.key === 'empleados' ? <Employees /> : current?.key === 'empresas' ? <Companies /> : current?.key === 'asistencia' ? <Attendance /> : current?.key === 'nomina' ? <Payroll /> : current?.key === 'efectivo' ? <Cash /> : current?.key === 'calentamiento' ? <Warmup /> : current?.key === 'usuarios' ? <Users /> : current?.key === 'calendario' ? <CoachCalendar /> : current?.key === 'config' ? <Settings /> : current?.key === 'alumnas' ? <Students /> : current?.key === 'seguimiento' ? <FollowUp /> : current?.key === 'cobranza' ? <Billing /> : current?.key === 'caja' ? <Caja /> : current?.key === 'gastos' ? <Expenses /> : current?.key === 'reportes' ? <Reports /> : current?.key === 'quejas' ? <Feedback /> : (
+          {current?.key === 'empleados' ? <Employees /> : current?.key === 'empresas' ? <Companies /> : current?.key === 'asistencia' ? <Attendance /> : current?.key === 'nomina' ? <Payroll /> : current?.key === 'efectivo' ? <Cash /> : current?.key === 'calentamiento' ? <Warmup /> : current?.key === 'usuarios' ? <Users /> : current?.key === 'calendario' ? <CoachCalendar /> : current?.key === 'config' ? <Settings /> : current?.key === 'alumnas' ? <Students /> : current?.key === 'seguimiento' ? <FollowUp /> : current?.key === 'cobranza' ? <Billing /> : current?.key === 'caja' ? <Caja /> : current?.key === 'gastos' ? <Expenses /> : current?.key === 'reportes' ? <Reports /> : current?.key === 'maestros' ? <TeacherClasses /> : current?.key === 'quejas' ? <Feedback /> : (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
               <Icon name={current?.icon ?? 'home'} className="mx-auto mb-2 h-8 w-8 text-slate-300" />Este módulo todavía está en construcción.
             </div>)}
