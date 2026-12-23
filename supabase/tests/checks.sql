@@ -1416,3 +1416,46 @@ begin
   reset role;
   raise notice 'OK: producto en varios eventos';
 end $$;
+
+-- 0070/0072: días inhábiles, registro manual, tareas y compras con autorización
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        hc uuid := (select id from public.app_users where email = 'hc@x.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        emp uuid := (select id from public.employees where company_id = vin limit 1);
+        cat uuid := (select id from public.expense_categories where company_id = vin limit 1);
+        pr uuid; ex uuid; sm uuid; t uuid; ok boolean;
+begin
+  insert into public.permission_grants (user_id, module, action, company_id) values (hc, 'expenses', 'edit', vin), (hc, 'billing', 'configure', vin), (hc, 'billing', 'edit', vin);
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  insert into public.day_offs (company_id, kind, title, date_from, date_to, paid, all_employees) values (vin, 'inhabil', 'Navidad', '2026-12-25', '2026-12-25', true, true);
+  insert into public.manual_punches (company_id, employee_id, time) values (vin, emp, '15:58');
+  insert into public.products (company_id, category, name, price_cents) values (vin, 'indumentaria', 'Leotardo compra', 85000) returning id into pr;
+  insert into public.tasks (company_id, title, assigned_to, due_on) values (vin, 'Revisar cortes', hc, '2026-12-30') returning id into t;
+  reset role;
+
+  perform set_config('request.jwt.claim.sub', hc::text, true);
+  set local role authenticated;
+  if not exists (select 1 from public.tasks where id = t) then raise exception 'no ve su tarea'; end if;
+  update public.tasks set done_at = now(), done_note = 'listo' where id = t;
+  ok := false; begin insert into public.tasks (company_id, title, assigned_to) values (vin, 'para el director', dir); exception when others then ok := true; end;
+  if not ok then raise exception 'asignó tarea sin permiso'; end if;
+  insert into public.tasks (company_id, title, assigned_to) values (vin, 'mía', hc);
+  insert into public.expenses (company_id, month, category_id, description, amount_cents) values (vin, date_trunc('month', app.today_mx())::date, cat, 'Tela', 50000) returning id into ex;
+  if (select status from public.expenses where id = ex) <> 'pendiente' then raise exception 'el gasto sin permiso de autorizar no quedó pendiente'; end if;
+  insert into public.stock_moves (company_id, product_id, qty, kind) values (vin, pr, 10, 'entrada') returning id into sm;
+  if coalesce((select qty from public.stock_levels where product_id = pr), 0) <> 0 then raise exception 'la entrada pendiente sumó inventario'; end if;
+  ok := false; begin perform public.review_purchase('gasto', ex, true); exception when others then ok := true; end;
+  if not ok then raise exception 'se autorizó a sí mismo'; end if;
+  reset role;
+
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  perform public.review_purchase('gasto', ex, true);
+  perform public.review_purchase('entrada', sm, true);
+  if (select status from public.expenses where id = ex) <> 'aprobado' then raise exception 'no autorizó el gasto'; end if;
+  if (select qty from public.stock_levels where product_id = pr) <> 10 then raise exception 'la entrada autorizada no sumó'; end if;
+  reset role;
+  raise notice 'OK: inhábiles, registro manual, tareas y compras con autorización';
+end $$;
