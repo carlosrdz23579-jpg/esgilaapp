@@ -18,7 +18,8 @@ const KIND: Record<string, { l: string; cls: string }> = { administrativo: { l: 
 
 interface Cat { id: string; name: string; kind: string; is_active: boolean; sort: number }
 interface Ex { id: string; date: string; month: string; category_id: string; description: string; amount_cents: number; payment_method: string | null; supplier: string | null;
-  event_id: string | null; product_id: string | null; product_qty: number | null; recurring_id: string | null; author_name: string | null; cancelled_at: string | null; cancel_reason: string | null; cancelled_name: string | null }
+  event_id: string | null; product_id: string | null; product_qty: number | null; recurring_id: string | null; author_name: string | null; cancelled_at: string | null; cancel_reason: string | null; cancelled_name: string | null;
+  status?: string; reviewed_name?: string | null; review_note?: string | null; split_mode?: string; split?: Record<string, unknown> }
 interface Ev { id: string; name: string; date: string | null; end_date: string | null; notes: string | null; is_closed: boolean }
 interface Prod { id: string; name: string; category: string; price_cents: number; cost_cents: number | null }
 interface PayRow { department: string; kind: string; people: number; gross_cents: number }
@@ -47,7 +48,7 @@ export default function Expenses() {
         {['resumen', 'gastos', 'nomina'].includes(tab) && <input type="month" className={field} value={month} onChange={e => setMonth(e.target.value)} />}
         <select className={field} value={co} onChange={e => setCo(e.target.value)}>{companies.map(c => <option key={c.id} value={c.id}>{c.trade_name}</option>)}</select></>} />
       {co && tab === 'resumen' && <Summary co={co} month={month} cats={cats} />}
-      {co && tab === 'gastos' && <ExpenseList co={co} month={month} cats={cats} events={events} products={products} />}
+      {co && tab === 'gastos' && <ExpenseList co={co} month={month} cats={cats} events={events} products={products} onCompany={setCo} onMonth={setMonth} />}
       {co && tab === 'nomina' && <Payroll co={co} month={month} />}
       {co && tab === 'eventos' && <Events co={co} events={events} cats={cats} onChanged={loadRefs} />}
       {co && tab === 'productos' && <ProductProfit co={co} products={products} />}
@@ -59,8 +60,9 @@ export default function Expenses() {
 }
 
 // ---------------------------------------------------------------- Gastos del mes
-function ExpenseList({ co, month, cats, events, products }: { co: string; month: string; cats: Cat[]; events: Ev[]; products: Prod[] }) {
-  const { can } = useAuth(); const canEdit = can('expenses', 'edit');
+function ExpenseList({ co, month, cats, events, products, onCompany, onMonth }: { co: string; month: string; cats: Cat[]; events: Ev[]; products: Prod[]; onCompany: (c: string) => void; onMonth: (m: string) => void }) {
+  const { can, companies, user } = useAuth(); const canEdit = can('expenses', 'edit'); const canAuth = user?.role === 'director' || can('expenses', 'authorize');
+  const [split, setSplit] = useState<{ mode: string; cos: string[]; pct: Record<string, string> }>({ mode: 'ninguno', cos: [], pct: {} });
   const [rows, setRows] = useState<Ex[]>([]); const [msg, setMsg] = useState<string | null>(null); const [fKind, setFKind] = useState(''); const [showCancelled, setShowCancelled] = useState(false);
   const empty = { date: todayMx(), category_id: '', description: '', amount: '', payment_method: 'Transferencia', supplier: '', event_id: '', product_id: '', product_qty: '' };
   const [f, setF] = useState(empty); const [adding, setAdding] = useState(false);
@@ -73,16 +75,28 @@ function ExpenseList({ co, month, cats, events, products }: { co: string; month:
   const cat = (id: string) => cats.find(c => c.id === id);
   async function add(ev: React.FormEvent) {
     ev.preventDefault(); setMsg(null);
-    const { error } = await supabase.from('expenses').insert({ company_id: co, date: f.date, month: `${month}-01`, category_id: f.category_id, description: f.description.trim(),
+    const cos = [...new Set([co, ...split.cos])];
+    if (split.mode !== 'ninguno' && cos.length < 2) return setMsg('Elige con qué otra empresa se comparte el gasto.');
+    if (split.mode === 'porcentaje' && Math.abs(cos.reduce((n, c) => n + (Number(split.pct[c]) || 0), 0) - 100) > 0.01) return setMsg('Los porcentajes deben sumar 100.');
+    const splitJson = split.mode === 'alumnas' ? { companies: cos } : split.mode === 'porcentaje' ? Object.fromEntries(cos.map(c => [c, Number(split.pct[c]) || 0])) : {};
+    const { data, error } = await supabase.from('expenses').insert({ company_id: co, date: f.date, month: `${f.date.slice(0, 7)}-01`, category_id: f.category_id, description: f.description.trim(),
       amount_cents: toCents(f.amount), payment_method: f.payment_method || null, supplier: f.supplier.trim() || null, event_id: f.event_id || null,
-      product_id: f.product_id || null, product_qty: f.product_id && f.product_qty ? +f.product_qty : null });
-    if (error) return setMsg(error.message); setF({ ...empty, date: f.date, payment_method: f.payment_method }); setAdding(false); load();
+      product_id: f.product_id || null, product_qty: f.product_id && f.product_qty ? +f.product_qty : null, split_mode: split.mode, split: splitJson }).select('status').single();
+    if (error) return setMsg(error.message);
+    if (f.date.slice(0, 7) !== month) onMonth(f.date.slice(0, 7));
+    setMsg((data as { status: string }).status === 'pendiente' ? 'Guardado. Quedó PENDIENTE DE AUTORIZAR: no cuenta en los reportes hasta que lo autoricen.' : null);
+    setF({ ...empty, date: f.date, payment_method: f.payment_method }); setSplit({ mode: 'ninguno', cos: [], pct: {} }); setAdding(false); load();
   }
   async function cancel(x: Ex) {
     const reason = prompt(`Motivo para cancelar "${x.description}" (${money(x.amount_cents)}):`); if (!reason) return;
     const { error } = await supabase.from('expenses').update({ cancelled_at: new Date().toISOString(), cancel_reason: reason }).eq('id', x.id); if (error) setMsg(error.message); else load();
   }
-  const valid = rows.filter(r => !r.cancelled_at);
+  const valid = rows.filter(r => !r.cancelled_at && (r.status ?? 'aprobado') === 'aprobado'); const pending = rows.filter(r => !r.cancelled_at && r.status === 'pendiente');
+  async function review(x: Ex, ok: boolean) {
+    const note = ok ? null : prompt('¿Por qué se rechaza?'); if (!ok && !note?.trim()) return;
+    const { error } = await supabase.rpc('review_purchase', { p_kind: 'gasto', p_id: x.id, p_ok: ok, p_note: note }); if (error) setMsg(error.message); else load();
+  }
+  const coName = (id: string) => companies.find(c => c.id === id)?.trade_name ?? '';
   const byKind = (k: string) => valid.filter(r => cat(r.category_id)?.kind === k).reduce((n, r) => n + Number(r.amount_cents), 0);
   const list = rows.filter(r => (showCancelled || !r.cancelled_at) && (!fKind || cat(r.category_id)?.kind === fKind));
   return (
@@ -98,7 +112,8 @@ function ExpenseList({ co, month, cats, events, products }: { co: string; month:
       </div>
       {adding && <form onSubmit={add} className="space-y-2 rounded-2xl border-2 border-brand/30 bg-white p-4 shadow-sm">
         <div className="grid gap-2 sm:grid-cols-4">
-          <label className="text-xs">Fecha<input type="date" className={`${field} block w-full`} value={f.date} onChange={e => setF({ ...f, date: e.target.value })} /></label>
+          <label className="text-xs">Gimnasio que lo pagó<select className={`${field} block w-full`} value={co} onChange={e => onCompany(e.target.value)}>{companies.map(c => <option key={c.id} value={c.id}>{c.trade_name}</option>)}</select></label>
+          <label className="text-xs">Fecha en que se hizo<input type="date" required className={`${field} block w-full`} value={f.date} onChange={e => setF({ ...f, date: e.target.value })} /></label>
           <label className="text-xs sm:col-span-2">Categoría<select required className={`${field} block w-full`} value={f.category_id} onChange={e => setF({ ...f, category_id: e.target.value })}>
             <option value="">Elige…</option>{Object.entries(KIND).map(([k, v]) => <optgroup key={k} label={v.l}>{cats.filter(c => c.kind === k && c.is_active).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>)}</select></label>
           <label className="text-xs">Monto<input required className={`${field} block w-full`} placeholder="$" value={f.amount} onChange={e => setF({ ...f, amount: e.target.value })} /></label>
@@ -112,23 +127,39 @@ function ExpenseList({ co, month, cats, events, products }: { co: string; month:
             <option value="">—</option>{products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
           {f.product_id && <label className="text-xs">¿Cuántas piezas?<input type="number" min={1} className={`${field} block w-full`} value={f.product_qty} onChange={e => setF({ ...f, product_qty: e.target.value })} /></label>}
         </div>
-        <p className="text-xs text-slate-500">Se registra en {ml(month)}. Ligarlo a un evento o producto sirve para sacar su utilidad (ej. 10 camisas compradas en $250 contra lo que se vendió).</p>
+        {companies.length > 1 && <div className="space-y-2 rounded-lg bg-slate-50 p-2 text-sm">
+          <div className="flex flex-wrap items-center gap-3"><span className="text-xs font-medium">¿Es un gasto compartido?</span>
+            {[['ninguno', 'No, solo de este gimnasio'], ['alumnas', 'Sí, según las alumnas de cada uno en el mes'], ['porcentaje', 'Sí, con porcentajes fijos']].map(([k, l]) =>
+              <label key={k} className="flex items-center gap-1 text-xs"><input type="radio" checked={split.mode === k} onChange={() => setSplit({ ...split, mode: k })} />{l}</label>)}</div>
+          {split.mode !== 'ninguno' && <div className="flex flex-wrap gap-3">{companies.map(c => { const on = c.id === co || split.cos.includes(c.id); return (
+            <span key={c.id} className="flex items-center gap-1 text-xs"><input type="checkbox" checked={on} disabled={c.id === co} onChange={() => setSplit({ ...split, cos: on ? split.cos.filter(x => x !== c.id) : [...split.cos, c.id] })} />{c.trade_name}
+              {split.mode === 'porcentaje' && on && <input className="w-14 rounded border px-1 py-0.5" placeholder="%" value={split.pct[c.id] ?? ''} onChange={e => setSplit({ ...split, pct: { ...split.pct, [c.id]: e.target.value } })} />}</span>); })}</div>}
+          {split.mode === 'alumnas' && <p className="text-[11px] text-slate-500">Se reparte según cuántas alumnas activas tuvo cada gimnasio al cierre del mes del gasto (se recalcula solo si cambian).</p>}
+        </div>}
+        <p className="text-xs text-slate-500">Se registra en {ml(f.date.slice(0, 7))}, el mes de la fecha en que se hizo. Ligarlo a un evento o producto sirve para sacar su utilidad (ej. 10 camisas compradas en $250 contra lo que se vendió).{!canAuth && ' Lo que registres queda pendiente de autorizar.'}</p>
         <div className="flex gap-2"><button className={btn}>Guardar</button><button type="button" className="text-sm text-slate-500" onClick={() => setAdding(false)}>Cancelar</button></div>
       </form>}
-      {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
+      {msg && <p className={`rounded p-2 text-sm ${msg.startsWith('Guardado') ? 'bg-amber-50 text-amber-800' : 'bg-red-50 text-red-700'}`}>{msg}</p>}
+      {pending.length > 0 && <p className="rounded-xl border border-red-200 bg-red-50 p-2 text-sm font-medium text-red-700">⚠ {pending.length} gasto(s) pendiente(s) de autorizar por {money(pending.reduce((n, r) => n + Number(r.amount_cents), 0))} — no cuentan hasta que se autoricen.</p>}
       <div className="overflow-x-auto rounded-2xl bg-white shadow-sm">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Fecha</th><th className="px-3 py-2">Categoría</th><th className="px-3 py-2">Descripción</th>
             <th className="px-3 py-2">Ligado a</th><th className="px-3 py-2 text-right">Monto</th><th className="px-3 py-2"></th></tr></thead>
           <tbody>{list.map(x => { const c = cat(x.category_id); return (
-            <tr key={x.id} className={`border-t ${x.cancelled_at ? 'text-slate-400 line-through' : ''}`}>
+            <tr key={x.id} className={`border-t ${x.cancelled_at || x.status === 'rechazado' ? 'text-slate-400 line-through' : x.status === 'pendiente' ? 'bg-red-50/60' : ''}`}>
               <td className="px-3 py-1.5">{x.date}</td>
               <td className="px-3 py-1.5"><span className={`rounded-full px-2 py-0.5 text-xs ${KIND[c?.kind ?? 'administrativo'].cls}`}>{c?.name ?? '—'}</span></td>
               <td className="px-3 py-1.5">{x.description}{x.recurring_id && <span className="ml-1 text-xs text-slate-400">(fijo)</span>}
-                <span className="block text-xs text-slate-500">{[x.supplier, x.payment_method, x.author_name].filter(Boolean).join(' · ')}{x.cancelled_at ? ` · cancelado: ${x.cancel_reason}` : ''}</span></td>
+                <span className="block text-xs text-slate-500">{[x.supplier, x.payment_method, x.author_name].filter(Boolean).join(' · ')}{x.cancelled_at ? ` · cancelado: ${x.cancel_reason}` : ''}</span>
+                {x.status === 'pendiente' && <span className="mt-0.5 inline-block rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white">PENDIENTE DE AUTORIZAR</span>}
+                {x.status === 'rechazado' && <span className="block text-xs text-red-700 no-underline">Rechazado por {x.reviewed_name}: {x.review_note}</span>}
+                {x.status === 'aprobado' && x.reviewed_name && <span className="block text-[11px] text-green-700">Autorizado por {x.reviewed_name}</span>}
+                {x.split_mode && x.split_mode !== 'ninguno' && <span className="block text-[11px] text-purple-700">Compartido {x.split_mode === 'alumnas' ? `por alumnas entre ${((x.split?.companies as string[]) ?? []).map(coName).join(', ')}` : `: ${Object.entries(x.split ?? {}).map(([c, v]) => `${coName(c)} ${v}%`).join(', ')}`}</span>}</td>
               <td className="px-3 py-1.5 text-xs">{x.event_id && `🎪 ${events.find(e => e.id === x.event_id)?.name ?? ''}`}{x.product_id && `📦 ${products.find(p => p.id === x.product_id)?.name ?? ''}${x.product_qty ? ` × ${x.product_qty}` : ''}`}</td>
               <td className="px-3 py-1.5 text-right font-medium">{money(x.amount_cents)}</td>
-              <td className="px-3 py-1.5 text-right">{canEdit && !x.cancelled_at && <button className="text-xs text-red-600" onClick={() => cancel(x)}>Cancelar</button>}</td>
+              <td className="space-x-2 whitespace-nowrap px-3 py-1.5 text-right">{canAuth && x.status === 'pendiente' && !x.cancelled_at && <><button className="rounded bg-green-600 px-2 py-0.5 text-xs text-white" onClick={() => review(x, true)}>Autorizar</button>
+                <button className="text-xs text-red-600" onClick={() => review(x, false)}>Rechazar</button></>}
+                {canEdit && !x.cancelled_at && x.status !== 'rechazado' && <button className="text-xs text-red-600" onClick={() => cancel(x)}>Cancelar</button>}</td>
             </tr>); })}
             {!list.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">Sin gastos en {ml(month)}.</td></tr>}</tbody>
         </table>
@@ -177,20 +208,22 @@ function Summary({ co, month, cats }: { co: string; month: string; cats: Cat[] }
           .then(([a, b]) => { const m = new Map<string, unknown>(); for (const x of [...(a.data ?? []), ...(b.data ?? [])]) m.set((x as { id: string }).id, x); return { data: [...m.values()] }; }),
         supabase.from('plan_prepaid_months').select('amount_cents').eq('company_id', co).eq('month', from),
         supabase.from('subscriptions').select('id,student_id').eq('company_id', co).is('cancelled_at', null).lte('start_month', from).or(`end_month.is.null,end_month.gte.${from}`),
-        supabase.from('expenses').select('amount_cents,category_id').eq('company_id', co).eq('month', from).is('cancelled_at', null).eq('status', 'aprobado'),
+        supabase.rpc('expense_shares', { p_companies: [co], p_from: from, p_to: from }),
         supabase.rpc('payroll_expense', { p_company: co, p_month: from })]);
       const ls = (lines.data ?? []) as unknown as { kind: string; month: string | null; amount_cents: number; sales: { sold_on: string } }[];
       const planSales = ls.filter(l => ['mensualidad', 'cambio_plan'].includes(l.kind) && l.month === from).reduce((n, l) => n + Number(l.amount_cents), 0)
         + (prem.data ?? []).reduce((n, x) => n + Number(x.amount_cents), 0);
       const others = ls.filter(l => !['mensualidad', 'cambio_plan', 'saldo_favor'].includes(l.kind) && l.sales.sold_on >= from && l.sales.sold_on <= to);
       const byKindSales: Record<string, number> = {}; for (const l of others) byKindSales[l.kind] = (byKindSales[l.kind] ?? 0) + Number(l.amount_cents);
-      const exr = (ex.data ?? []) as { amount_cents: number; category_id: string }[];
-      const exK: Record<string, number> = { administrativo: 0, costo: 0, inversion: 0 }; const byCatM = new Map<string, number>();
-      for (const e of exr) { const c = cats.find(x => x.id === e.category_id); exK[c?.kind ?? 'administrativo'] += Number(e.amount_cents); byCatM.set(e.category_id, (byCatM.get(e.category_id) ?? 0) + Number(e.amount_cents)); }
+      // gastos de esta empresa + su parte de los gastos compartidos
+      const exr = (ex.data ?? []) as { amount_cents: number; category_name: string; kind: string; shared: boolean }[];
+      const exK: Record<string, number> = { administrativo: 0, costo: 0, inversion: 0 }; const byCatM = new Map<string, { kind: string; total: number }>();
+      for (const e of exr) { exK[e.kind ?? 'administrativo'] += Number(e.amount_cents); const k = `${e.category_name}${e.shared ? ' (compartido)' : ''}`;
+        byCatM.set(k, { kind: e.kind, total: (byCatM.get(k)?.total ?? 0) + Number(e.amount_cents) }); }
       const payK: Record<string, number> = { administrativo: 0, costo: 0 }; for (const r of (pay.data as PayRow[]) ?? []) payK[r.kind] += Number(r.gross_cents);
       setD({ flow: (pays.data ?? []).reduce((n, x) => n + Number(x.amount_cents), 0) + (pre.data ?? []).reduce((n, x) => n + Number(x.total_cents), 0),
         planSales, otherSales: others.reduce((n, l) => n + Number(l.amount_cents), 0), byKindSales, plans: new Set((subs.data ?? []).map(x => x.id)).size,
-        ex: exK, pay: payK, byCat: [...byCatM.entries()].map(([id, t]) => ({ name: cats.find(c => c.id === id)?.name ?? '—', kind: cats.find(c => c.id === id)?.kind ?? '', total: t })).sort((a, b) => b.total - a.total) });
+        ex: exK, pay: payK, byCat: [...byCatM.entries()].map(([name, v]) => ({ name, kind: v.kind, total: v.total })).sort((a, b) => b.total - a.total) });
     })();
   }, [co, month, cats]);
   if (!d) return <p className="text-sm text-slate-400">Calculando…</p>;

@@ -76,7 +76,7 @@ function Stock({ prods, qty, onSetup, canEdit }: { prods: P[]; qty: (p: string, 
 function Entry({ co, prods, qty, canEdit, onDone }: { co: string; prods: P[]; qty: (p: string, s: string) => number; canEdit: boolean; onDone: () => void }) {
   const [pid, setPid] = useState(''); const [kind, setKind] = useState<'entrada' | 'ajuste' | 'merma'>('entrada'); const [q, setQ] = useState<Record<string, string>>({});
   const [note, setNote] = useState(''); const [msg, setMsg] = useState<string | null>(null); const [busy, setBusy] = useState(false);
-  const p = prods.find(x => x.id === pid);
+  const p = prods.find(x => x.id === pid); const { can, user } = useAuth(); const canAuth = user?.role === 'director' || can('expenses', 'authorize');
   if (!canEdit) return <p className="text-sm text-slate-500">No tienes permiso para registrar movimientos.</p>;
   async function save(e: React.FormEvent) {
     e.preventDefault(); if (!p) return; setMsg(null);
@@ -84,7 +84,8 @@ function Entry({ co, prods, qty, canEdit, onDone }: { co: string; prods: P[]; qt
       .map(r => ({ company_id: co, product_id: p.id, size: r.z, qty: kind === 'entrada' ? Math.abs(r.n) : kind === 'merma' ? -Math.abs(r.n) : r.n, kind, note: note.trim() || null }));
     if (!rows.length) return setMsg('Escribe cuántas piezas.');
     setBusy(true); const { error } = await supabase.from('stock_moves').insert(rows); setBusy(false);
-    if (error) return setMsg(error.message); setQ({}); setNote(''); setMsg(`Listo: ${rows.reduce((n, r) => n + r.qty, 0)} piezas.`); onDone();
+    if (error) return setMsg(error.message); setQ({}); setNote('');
+    setMsg(kind === 'entrada' && !canAuth ? `Registrado: ${rows.reduce((n, r) => n + r.qty, 0)} piezas. Queda PENDIENTE DE AUTORIZAR (no suma al inventario hasta que lo autoricen; aparece en Movimientos).` : `Listo: ${rows.reduce((n, r) => n + r.qty, 0)} piezas.`); onDone();
   }
   return (
     <form onSubmit={save} className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
@@ -131,22 +132,34 @@ function Count({ co, prods, qty, canEdit, onDone }: { co: string; prods: P[]; qt
 }
 
 function Moves({ co, prods }: { co: string; prods: P[] }) {
-  const [rows, setRows] = useState<M[]>([]); const [pid, setPid] = useState('');
+  const { can, user } = useAuth(); const canAuth = user?.role === 'director' || can('expenses', 'authorize');
+  const [rows, setRows] = useState<(M & { status?: string; reviewed_name?: string | null; review_note?: string | null })[]>([]); const [pid, setPid] = useState(''); const [n, setN] = useState(0);
+  const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => {
     let q = supabase.from('stock_moves').select('*').eq('company_id', co).order('created_at', { ascending: false }).limit(300);
     if (pid) q = q.eq('product_id', pid);
-    q.then(r => setRows((r.data as M[]) ?? []));
-  }, [co, pid]);
+    q.then(r => setRows((r.data as typeof rows) ?? []));
+  }, [co, pid, n]);
+  async function review(id: string, ok: boolean) {
+    const note = ok ? null : prompt('¿Por qué se rechaza?'); if (!ok && !note?.trim()) return;
+    const { error } = await supabase.rpc('review_purchase', { p_kind: 'entrada', p_id: id, p_ok: ok, p_note: note }); if (error) setMsg(error.message); else setN(x => x + 1);
+  }
+  const pending = rows.filter(m => m.status === 'pendiente');
   return (
     <div className="space-y-2">
       <select className={field} value={pid} onChange={e => setPid(e.target.value)}><option value="">Todos los productos</option>{prods.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+      {pending.length > 0 && <p className="rounded-xl border border-red-200 bg-red-50 p-2 text-sm font-medium text-red-700">⚠ {pending.length} entrada(s) pendiente(s) de autorizar: no suman al inventario hasta que se autoricen.</p>}
+      {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
       <div className="overflow-x-auto rounded-2xl bg-white shadow-sm"><table className="w-full text-sm">
-        <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Fecha</th><th className="px-3 py-2">Producto</th><th className="px-3 py-2">Talla</th><th className="px-3 py-2">Tipo</th><th className="px-3 py-2 text-right">Piezas</th><th className="px-3 py-2">Nota</th></tr></thead>
-        <tbody>{rows.map(m => <tr key={m.id} className="border-t"><td className="px-3 py-1.5 text-xs">{new Date(m.created_at).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
-          <td className="px-3 py-1.5">{prods.find(p => p.id === m.product_id)?.name}</td><td className="px-3 py-1.5">{m.size || '—'}</td><td className="px-3 py-1.5">{KIND[m.kind] ?? m.kind}</td>
+        <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Fecha</th><th className="px-3 py-2">Producto</th><th className="px-3 py-2">Talla</th><th className="px-3 py-2">Tipo</th><th className="px-3 py-2 text-right">Piezas</th><th className="px-3 py-2">Nota</th><th /></tr></thead>
+        <tbody>{rows.map(m => <tr key={m.id} className={`border-t ${m.status === 'pendiente' ? 'bg-red-50/60' : m.status === 'rechazado' ? 'text-slate-400 line-through' : ''}`}><td className="px-3 py-1.5 text-xs">{new Date(m.created_at).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+          <td className="px-3 py-1.5">{prods.find(p => p.id === m.product_id)?.name}</td><td className="px-3 py-1.5">{m.size || '—'}</td><td className="px-3 py-1.5">{KIND[m.kind] ?? m.kind}
+            {m.status === 'pendiente' && <span className="ml-1 rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-semibold text-white">PENDIENTE</span>}</td>
           <td className={`px-3 py-1.5 text-right font-medium ${m.qty < 0 ? 'text-red-700' : 'text-green-700'}`}>{m.qty > 0 ? `+${m.qty}` : m.qty}</td>
-          <td className="px-3 py-1.5 text-xs text-slate-500">{m.note}{m.author_name ? ` · ${m.author_name}` : ''}</td></tr>)}
-          {!rows.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">Sin movimientos.</td></tr>}</tbody></table></div>
+          <td className="px-3 py-1.5 text-xs text-slate-500">{m.note}{m.author_name ? ` · ${m.author_name}` : ''}{m.reviewed_name ? ` · ${m.status === 'rechazado' ? `rechazado por ${m.reviewed_name}: ${m.review_note}` : `autorizado por ${m.reviewed_name}`}` : ''}</td>
+          <td className="whitespace-nowrap px-3 py-1.5 text-right">{canAuth && m.status === 'pendiente' && <><button className="rounded bg-green-600 px-2 py-0.5 text-xs text-white" onClick={() => review(m.id, true)}>Autorizar</button>
+            <button className="ml-2 text-xs text-red-600" onClick={() => review(m.id, false)}>Rechazar</button></>}</td></tr>)}
+          {!rows.length && <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-400">Sin movimientos.</td></tr>}</tbody></table></div>
     </div>
   );
 }

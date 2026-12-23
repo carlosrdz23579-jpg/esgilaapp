@@ -309,7 +309,7 @@ async function loadFin(ids: string[], ym: string): Promise<Fin> {
     supabase.from('plan_prepayments').select('total_cents').in('company_id', ids).is('cancelled_at', null).gte('paid_on', from).lte('paid_on', to),
     supabase.from('sale_lines').select('kind,amount_cents,sales!inner(company_id,cancelled_at,sold_on)').in('sales.company_id', ids).is('sales.cancelled_at', null)
       .not('kind', 'in', '(mensualidad,cambio_plan,saldo_favor)').gte('sales.sold_on', from).lte('sales.sold_on', to),
-    supabase.from('expenses').select('amount_cents,category_id').in('company_id', ids).eq('month', from).is('cancelled_at', null).eq('status', 'aprobado'),
+    supabase.rpc('expense_shares', { p_companies: ids, p_from: from, p_to: from }),
     supabase.from('expense_categories').select('id,kind').in('company_id', ids),
     supabase.from('parent_feedback').select('kind,status').in('company_id', ids).gte('received_on', from).lte('received_on', to),
     supabase.from('trial_classes').select('attended,students!inner(kind)').in('company_id', ids).is('cancelled_at', null).gte('date', from).lte('date', to),
@@ -318,9 +318,9 @@ async function loadFin(ids: string[], ym: string): Promise<Fin> {
     supabase.from('sale_balances').select('balance_cents').in('company_id', ids).gt('balance_cents', 0),
     ...ids.map(c => supabase.rpc('payroll_expense', { p_company: c, p_month: from }))]);
   const sum = (r: { data: unknown }, k = 'amount_cents') => ((r.data ?? []) as Record<string, number>[]).reduce((n, x) => n + Number(x[k]), 0);
-  const kindOf = new Map(((cats.data ?? []) as { id: string; kind: string }[]).map(c => [c.id, c.kind]));
-  const exr = (ex.data ?? []) as { amount_cents: number; category_id: string }[];
-  const exk = (k: string) => exr.filter(e => (kindOf.get(e.category_id) ?? 'administrativo') === k).reduce((n, e) => n + Number(e.amount_cents), 0);
+  void cats;
+  const exr = (ex.data ?? []) as { amount_cents: number; kind: string }[];   // incluye la parte de gastos compartidos
+  const exk = (k: string) => exr.filter(e => (e.kind ?? 'administrativo') === k).reduce((n, e) => n + Number(e.amount_cents), 0);
   const prow = pay.flatMap(r => (r.data ?? []) as { kind: string; gross_cents: number }[]);
   const evList = (evs.data ?? []) as { id: string; name: string }[];
   let events: Fin['events'] = [];
