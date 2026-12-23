@@ -1367,3 +1367,27 @@ begin
   reset role;
   raise notice 'OK: búsqueda de alumnas';
 end $$;
+
+-- 0067: productos ligados a evento
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        ef uuid := (select id from public.payment_methods where name = 'Efectivo');
+        ev uuid; pr uuid; s1 uuid; s2 uuid; n int;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  begin perform public.open_cash(vin, 0); exception when others then null; end;
+  insert into public.events (company_id, name) values (vin, 'Intramural prueba') returning id into ev;
+  insert into public.products (company_id, category, name, price_cents) values (vin, 'evento', 'Flores prueba', 30000) returning id into pr;
+  s1 := public.register_sale(vin, null, 'Mostrador', jsonb_build_array(jsonb_build_object('kind','producto','product_id',pr,'qty',1,'description','Flores','amount_cents',30000)),
+    jsonb_build_array(jsonb_build_object('payment_method_id',ef,'amount_cents',30000)));
+  update public.products set event_id = ev where id = pr;
+  s2 := public.register_sale(vin, null, 'Mostrador', jsonb_build_array(jsonb_build_object('kind','producto','product_id',pr,'qty',1,'description','Flores','amount_cents',30000)),
+    jsonb_build_array(jsonb_build_object('payment_method_id',ef,'amount_cents',30000)));
+  if (select event_id from public.sale_lines where sale_id = s2) is distinct from ev then raise exception 'la venta nueva no tomó el evento del producto'; end if;
+  n := public.link_product_sales(pr);
+  if n <> 1 or (select event_id from public.sale_lines where sale_id = s1) is distinct from ev then raise exception 'no ligó la venta anterior (%)', n; end if;
+  reset role;
+  raise notice 'OK: productos ligados a evento';
+end $$;

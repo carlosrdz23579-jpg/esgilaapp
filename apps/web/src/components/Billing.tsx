@@ -371,20 +371,22 @@ function DeleteGroup({ g, others, onClose, onDone }: { g: G; others: G[]; onClos
 }
 
 // ---------------------------------------------------------------- Productos
-interface Prod { id: string; category: string; name: string; price_cents: number; cost_cents: number | null; is_active: boolean; deleted_at: string | null }
+interface Prod { id: string; category: string; name: string; price_cents: number; cost_cents: number | null; is_active: boolean; deleted_at: string | null; event_id: string | null }
 export function Products({ co, canCfg }: { co: string; canCfg: boolean }) {
   const [rows, setRows] = useState<Prod[]>([]); const [msg, setMsg] = useState<string | null>(null); const [showDeleted, setShowDeleted] = useState(false);
-  const [form, setForm] = useState({ category: 'indumentaria', name: '', price: '', cost: '' });
+  const [form, setForm] = useState({ category: 'indumentaria', name: '', price: '', cost: '', event: '' });
+  const [events, setEvents] = useState<{ id: string; name: string; date: string | null; is_closed: boolean }[]>([]); const [fEvent, setFEvent] = useState('');
   const [hist, setHist] = useState<{ p: Prod; rows: { at: string; who: string | null; action: string; old_row: Record<string, unknown> | null; new_row: Record<string, unknown> | null }[] } | null>(null);
   const load = useCallback(async () => {
-    const { data, error } = await supabase.from('products').select('id,category,name,price_cents,cost_cents,is_active,deleted_at').eq('company_id', co).order('category').order('name');
-    if (error) setMsg(error.message); setRows((data as Prod[]) ?? []);
+    const [{ data, error }, ev] = await Promise.all([supabase.from('products').select('id,category,name,price_cents,cost_cents,is_active,deleted_at,event_id').eq('company_id', co).order('category').order('name'),
+      supabase.from('events').select('id,name,date,is_closed').eq('company_id', co).order('date', { ascending: false, nullsFirst: false })]);
+    if (error) setMsg(error.message); setRows((data as Prod[]) ?? []); setEvents(ev.data ?? []);
   }, [co]);
   useEffect(() => { load(); }, [load]);
   async function add(ev: React.FormEvent) {
     ev.preventDefault(); setMsg(null);
     const { error } = await supabase.from('products').insert({ company_id: co, category: form.category, name: form.name.trim(), price_cents: toCents(form.price),
-      cost_cents: form.cost ? toCents(form.cost) : null });
+      cost_cents: form.cost ? toCents(form.cost) : null, event_id: form.event || null });
     if (error) return setMsg(error.message.includes('products_name_live') || error.message.includes('unique') ? 'Ya existe un producto con ese nombre.' : error.message);
     setForm({ ...form, name: '', price: '', cost: '' }); load();
   }
@@ -394,7 +396,28 @@ export function Products({ co, canCfg }: { co: string; canCfg: boolean }) {
   }
   async function del(p: Prod) { if (confirm(`¿Eliminar "${p.name}"? Las ventas ya hechas no cambian y queda en el historial.`)) patch(p, { deleted_at: new Date().toISOString() }); }
   async function showHist(p: Prod) { const r = await supabase.rpc('product_history', { p_product: p.id }); setHist({ p, rows: (r.data as never[]) ?? [] }); }
-  const list = rows.filter(p => showDeleted ? !!p.deleted_at : !p.deleted_at);
+  // Evento: elegir uno, o crear uno nuevo; al ligar, ofrece ligar también las ventas ya hechas de ese producto
+  async function newEvent(): Promise<string | null> {
+    const name = prompt('Nombre del evento (ej. Intramural 28, Festival navideño 2026)'); if (!name?.trim()) return null;
+    const date = prompt('Fecha del evento (AAAA-MM-DD, opcional)') ?? '';
+    const { data, error } = await supabase.from('events').insert({ company_id: co, name: name.trim(), date: /^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? date.trim() : null }).select('id').single();
+    if (error) { setMsg(error.message); return null; } return data.id;
+  }
+  async function setEvent(p: Prod, val: string) {
+    const ev = val === '__new' ? await newEvent() : val || null; if (val === '__new' && !ev) return;
+    setMsg(null); const { error } = await supabase.from('products').update({ event_id: ev }).eq('id', p.id);
+    if (error) return setMsg(error.message);
+    if (ev) {
+      const c = await supabase.from('sale_lines').select('id', { count: 'exact', head: true }).eq('product_id', p.id).is('event_id', null);
+      if ((c.count ?? 0) > 0 && confirm(`Hay ${c.count} venta(s) de "${p.name}" sin evento. ¿Ligarlas también a este evento?`)) {
+        const r = await supabase.rpc('link_product_sales', { p_product: p.id }); if (r.error) setMsg(r.error.message);
+      }
+    }
+    load();
+  }
+  const evName = (id: string | null) => events.find(e => e.id === id)?.name;
+  const evOptions = (cur: string | null) => <>{events.filter(e => !e.is_closed || e.id === cur).map(e => <option key={e.id} value={e.id}>🎪 {e.name}{e.date ? ` · ${e.date}` : ''}</option>)}<option value="__new">+ Nuevo evento…</option></>;
+  const list = rows.filter(p => (showDeleted ? !!p.deleted_at : !p.deleted_at) && (!fEvent || (fEvent === '__none' ? !p.event_id : p.event_id === fEvent)));
   const desc = (o: Record<string, unknown> | null, n: Record<string, unknown> | null) => {
     if (!o) return `creado: ${n?.name} · ${money(Number(n?.price_cents ?? 0))}`;
     const parts: string[] = [];
@@ -409,17 +432,21 @@ export function Products({ co, canCfg }: { co: string; canCfg: boolean }) {
   };
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-3 text-sm"><label className="flex items-center gap-1"><input type="checkbox" checked={showDeleted} onChange={e => setShowDeleted(e.target.checked)} />Ver eliminados</label>
+      <div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex items-center gap-1"><input type="checkbox" checked={showDeleted} onChange={e => setShowDeleted(e.target.checked)} />Ver eliminados</label>
+        <select className="rounded-lg border px-2 py-1" value={fEvent} onChange={e => setFEvent(e.target.value)}><option value="">Todos los eventos</option><option value="__none">Sin evento</option>
+          {events.map(e => <option key={e.id} value={e.id}>🎪 {e.name}</option>)}</select>
         {!canCfg && <span className="text-xs text-slate-500">Para agregar, editar o eliminar productos se necesita el permiso Cobranza → Configurar.</span>}</div>
       <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Producto</th><th className="px-3 py-2">Categoría</th>
-            <th className="px-3 py-2 text-right">Precio</th><th className="px-3 py-2 text-right">Costo</th><th className="px-3 py-2">Activo</th><th className="px-3 py-2"></th></tr></thead>
+            <th className="px-3 py-2">Evento</th><th className="px-3 py-2 text-right">Precio</th><th className="px-3 py-2 text-right">Costo</th><th className="px-3 py-2">Activo</th><th className="px-3 py-2"></th></tr></thead>
           <tbody>{list.map(p => { const edit = canCfg && !p.deleted_at; return (
             <tr key={p.id} className={`border-t ${p.is_active ? '' : 'text-slate-400'}`}>
               <td className="px-3 py-1.5">{edit ? <input key={p.name} className="w-64 rounded border px-2 py-1 font-medium" defaultValue={p.name} onBlur={e => e.target.value.trim() && e.target.value.trim() !== p.name && patch(p, { name: e.target.value.trim() })} /> : <span className="font-medium">{p.name}</span>}</td>
               <td className="px-3 py-1.5">{edit ? <select className="rounded border px-2 py-1" value={p.category} onChange={e => patch(p, { category: e.target.value })}>
                 {Object.entries(CATS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select> : CATS[p.category]}</td>
+              <td className="px-3 py-1.5">{edit ? <select className="max-w-[12rem] rounded border px-2 py-1" value={p.event_id ?? ''} onChange={e => setEvent(p, e.target.value)}>
+                <option value="">— sin evento —</option>{evOptions(p.event_id)}</select> : evName(p.event_id) ? `🎪 ${evName(p.event_id)}` : '—'}</td>
               <td className="px-3 py-1.5 text-right">{edit ? <input key={p.price_cents} className="w-24 rounded border px-2 py-1 text-right" defaultValue={(p.price_cents / 100).toFixed(2)}
                 onBlur={e => toCents(e.target.value) !== p.price_cents && patch(p, { price_cents: toCents(e.target.value) })} /> : formatMXN(p.price_cents)}</td>
               <td className="px-3 py-1.5 text-right">{edit ? <input key={p.cost_cents ?? 'x'} className="w-24 rounded border px-2 py-1 text-right" placeholder="—" defaultValue={p.cost_cents != null ? (p.cost_cents / 100).toFixed(2) : ''}
@@ -429,7 +456,7 @@ export function Products({ co, canCfg }: { co: string; canCfg: boolean }) {
                 {canCfg && (p.deleted_at ? <button className="text-green-700" onClick={() => patch(p, { deleted_at: null, is_active: true })}>Restaurar</button>
                   : <button className="text-red-600" onClick={() => del(p)}>Eliminar</button>)}</td>
             </tr>); })}
-            {!list.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">{showDeleted ? 'No hay productos eliminados.' : 'Sin productos.'}</td></tr>}</tbody>
+            {!list.length && <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-400">{showDeleted ? 'No hay productos eliminados.' : 'Sin productos.'}</td></tr>}</tbody>
         </table>
       </div>
       {hist && <div className="space-y-1 rounded-xl bg-white p-4 text-xs shadow-sm"><div className="flex"><b className="text-sm">Historial · {hist.p.name}</b><button className="ml-auto text-slate-500" onClick={() => setHist(null)}>Cerrar</button></div>
@@ -441,6 +468,8 @@ export function Products({ co, canCfg }: { co: string; canCfg: boolean }) {
         <label className="text-xs">Producto<input required className={`${field} block w-60`} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Leotardo A Brillo Talla 10" /></label>
         <label className="text-xs">Precio<input required className={`${field} block w-28`} value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} /></label>
         <label className="text-xs">Costo (opcional)<input className={`${field} block w-28`} value={form.cost} onChange={e => setForm({ ...form, cost: e.target.value })} /></label>
+        <label className="text-xs">Evento (opcional)<select className={`${field} block w-48`} value={form.event} onChange={async e => { const v = e.target.value === '__new' ? await newEvent() : e.target.value; if (v !== null) { setForm({ ...form, event: v }); if (e.target.value === '__new') load(); } }}>
+          <option value="">— sin evento —</option>{evOptions(form.event || null)}</select></label>
         <button className={btn}>Agregar</button>
       </form>}
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}

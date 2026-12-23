@@ -408,7 +408,7 @@ module.exports = {
 // =====================================================================
 ['h1', 'productos', 'Productos e inventario'],
 ['h2', 'prod-catalogo', 'Catálogo y precios'],
-['p', 'Lista de productos por categoría (indumentaria, accesorio, tiendita, evento, servicio, otro) con precio y costo. Cambiar o eliminar un producto no cambia las ventas ya hechas. El costo sirve para la utilidad por producto ([[rep-gastos]]). Para editar se necesita Cobranza → Configurar.'],
+['p', 'Lista de productos y servicios por categoría (indumentaria, accesorio, tiendita, evento, servicio, otro) con precio, costo y **evento**. Si un producto o servicio pertenece a un evento (ej. «Flores chicas» → Intramural 28), elígelo en la columna Evento (o «+ Nuevo evento…» para crearlo ahí mismo): cada vez que se venda, la venta queda ligada a ese evento sola y aparece en Gastos y utilidad → Eventos. Al ligarlo, la app ofrece ligar también las ventas que ya se habían hecho de ese producto. El filtro de arriba muestra los productos de un evento o los que no tienen evento. Cambiar o eliminar un producto no cambia las ventas ya hechas. El costo sirve para la utilidad por producto ([[rep-gastos]]). Para editar se necesita Cobranza → Configurar.'],
 ['h2', 'prod-inventario', 'Inventario por talla'],
 ['ol', [
   'En **Inventario → ⚙ → Qué productos llevan inventario**, elige los productos, sus tallas y el mínimo.',

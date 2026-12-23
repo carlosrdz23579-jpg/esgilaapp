@@ -25,7 +25,7 @@ interface Session { id: string; company_id: string; opened_by: string; opened_na
   closed_at: string | null; counted_cents: number | null; auto_closed: boolean }
 interface Method { id: string; name: string; kind: string }
 interface Stu { id: string; full_name: string; family_id: string | null; photo_path: string | null; kind: string; is_active: boolean }
-interface Prod { id: string; name: string; category: string; price_cents: number; sizes?: string[] }
+interface Prod { id: string; name: string; category: string; price_cents: number; sizes?: string[]; event_id?: string | null }
 interface Sale { id: string; folio: number; student_id: string | null; customer_name: string | null; sold_at: string; total_cents: number; seller_name: string | null;
   created_by: string; session_id: string | null;
   cancelled_at: string | null; cancel_reason: string | null; note: string | null; cancel_requested_at?: string | null; cancel_request_reason?: string | null;
@@ -107,7 +107,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
 
   useEffect(() => {
     Promise.all([supabase.from('students').select('id,full_name,family_id,photo_path,kind,is_active').eq('company_id', co).eq('is_active', true).order('full_name').limit(3000),
-      supabase.from('products').select('id,name,category,price_cents,sizes').eq('company_id', co).eq('is_active', true).is('deleted_at', null).order('category').order('name')])
+      supabase.from('products').select('id,name,category,price_cents,sizes,event_id').eq('company_id', co).eq('is_active', true).is('deleted_at', null).order('category').order('name')])
       .then(([s, p]) => {
         const list = (s.data as Stu[]) ?? []; setStudents(list); setProducts((p.data as Prod[]) ?? []);
         const pre = takeNavData('caja.preselect'); const st = pre ? list.find(x => x.id === pre) : null; if (st) setWho(st);   // "Nueva venta" desde la ficha
@@ -203,7 +203,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
             {bals.map(b => <Installment key={b.sale_id} b={b} methods={methods} credit={credit} who={family.find(f => f.id === b.student_id)?.full_name ?? ''} onDone={() => who && loadOwed(who, next)} onOpen={setReceipt} />)}</div>}
           <div className="space-y-1">
             <h4 className="text-sm font-semibold">Productos y otros</h4>
-            <select className={`${field} w-full`} value="" onChange={e => { const p = products.find(x => x.id === e.target.value); if (p) setCart(c => [...c, { p, qty: 1, size: p.sizes?.[0] ?? '', event_id: extra.event_id }]); }}>
+            <select className={`${field} w-full`} value="" onChange={e => { const p = products.find(x => x.id === e.target.value); if (p) setCart(c => [...c, { p, qty: 1, size: p.sizes?.[0] ?? '', event_id: p.event_id ?? extra.event_id }]); }}>
               <option value="">+ Agregar producto…</option>{products.map(p => <option key={p.id} value={p.id}>{p.name} · {money(p.price_cents)}</option>)}</select>
             {cart.map((c, ci) => <div key={ci} className="flex flex-wrap items-center gap-2 text-sm"><span className="flex-1">{c.p.name}</span>
               {(c.p.sizes?.length ?? 0) > 0 && <select className="rounded border px-1 py-1" value={c.size} onChange={e => setCart(cart.map((x, j) => j === ci ? { ...x, size: e.target.value } : x))}>
