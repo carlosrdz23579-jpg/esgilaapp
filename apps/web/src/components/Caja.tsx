@@ -408,6 +408,7 @@ function Receipt({ saleId, onNew }: { saleId: string; onNew: () => void }) {
   if (!s) return null;
   return (
     <div className="mx-auto max-w-md space-y-3 rounded-xl bg-white p-6 text-sm shadow-sm print:shadow-none">
+      <EmailStatus saleId={saleId} />
       <div className="text-center"><p className="font-semibold">{companies.find(c => c.id === co)?.trade_name}</p><p className="text-xs text-slate-500">Recibo F {s.folio} · {new Date(s.sold_at).toLocaleString('es-MX')}</p>
         <p>{student || s.customer_name || 'Venta de mostrador'}</p></div>
       <table className="w-full"><tbody>{lines.map((l, i) => <tr key={i} className="border-t align-top"><td className="py-1">{l.description}
@@ -420,6 +421,30 @@ function Receipt({ saleId, onNew }: { saleId: string; onNew: () => void }) {
       {s.cancelled_at && <p className="rounded bg-red-50 p-2 text-center text-xs text-red-700">CANCELADO · {s.cancel_reason}{s.cancelled_name ? ` · autorizó ${s.cancelled_name}` : ''}</p>}
       <p className="text-center text-xs text-slate-500">Atendió: {s.seller_name}</p>
       <div className="flex justify-center gap-2 print:hidden"><button className="rounded-lg border px-3 py-2" onClick={() => window.print()}>Imprimir</button><button className={btn} onClick={onNew}>Nuevo cobro</button></div>
+    </div>
+  );
+}
+
+function EmailStatus({ saleId }: { saleId: string }) {
+  const [rows, setRows] = useState<{ to_email: string | null; status: string; error: string | null; created_at: string }[]>([]); const [n, setN] = useState(0);
+  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null); const [to, setTo] = useState('');
+  useEffect(() => { supabase.from('receipt_emails').select('to_email,status,error,created_at').eq('sale_id', saleId).order('created_at', { ascending: false }).limit(5).then(r => setRows(r.data ?? [])); }, [saleId, n]);
+  async function send() {
+    setBusy(true); setMsg(null);
+    const { data, error } = await supabase.functions.invoke('send-receipts', { body: { sale_id: saleId, to: to.trim() || undefined } });
+    setBusy(false); const d = data as { sent?: number; skipped?: number; errors?: string[]; error?: string } | null;
+    if (error || d?.error) setMsg(d?.error ?? error?.message ?? 'No se pudo enviar');
+    else setMsg(d?.sent ? '✓ Enviado' : d?.skipped ? 'La alumna no tiene correo: escribe uno.' : (d?.errors ?? []).join(' · ') || 'No había nada que enviar');
+    setN(x => x + 1);
+  }
+  const last = rows[0];
+  return (
+    <div className="space-y-1 rounded-lg bg-slate-50 p-2 text-xs print:hidden">
+      {last && <p className={last.status === 'enviado' ? 'text-green-700' : last.status === 'error' ? 'text-red-700' : 'text-slate-500'}>
+        {last.status === 'enviado' ? `✉ Enviado a ${last.to_email}` : last.status === 'error' ? `✉ No se pudo enviar a ${last.to_email}: ${last.error}` : '✉ No se envió: la alumna no tiene correo'} · {new Date(last.created_at).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>}
+      <div className="flex gap-1"><input className="flex-1 rounded border px-2 py-1" type="email" placeholder="Otro correo (opcional)" value={to} onChange={e => setTo(e.target.value)} />
+        <button disabled={busy} className="rounded border bg-white px-2 py-1 disabled:opacity-50" onClick={send}>{busy ? 'Enviando…' : '✉ Enviar por correo'}</button></div>
+      {msg && <p>{msg}</p>}
     </div>
   );
 }
@@ -568,6 +593,8 @@ function CloseCash({ session, methods, onDone }: { session: Session; methods: Me
     try { for (const f of photos) await addProof(session.company_id, { target: 'cash_session', targetId: session.id }, { kind: 'corte', file: f, amountCents: counted ? toCents(counted) : null }); }
     catch (e) { setBusy(false); return setMsg((e as Error).message); }
     const { error } = await supabase.rpc('close_cash', { p_session: session.id, p_counted: counted ? toCents(counted) : null, p_note: note });
+    // se mandan por correo los recibos de esta caja a los papás que tengan correo (si está configurado)
+    if (!error) supabase.functions.invoke('send-receipts', { body: { session_id: session.id } }).catch(() => { /* sin correo configurado: no detiene el cierre */ });
     setBusy(false); if (error) setMsg(error.message); else onDone();
   }
   return (
