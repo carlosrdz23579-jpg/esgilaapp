@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { usePersisted } from '../lib/usePersisted';
 import { formatMXN } from '../lib/money';
-import { ModuleTabs } from './ui';
+import { Modal, ModuleTabs } from './ui';
 import { toCents } from './Billing';
 
 const field = 'rounded-xl border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
@@ -40,7 +40,7 @@ export default function Expenses() {
   }, [co]);
   useEffect(() => { loadRefs(); }, [loadRefs]);
   const canCfg = can('expenses', 'configure');
-  const tabs: [string, string][] = [['resumen', 'Resumen del mes'], ['gastos', 'Gastos'], ['nomina', 'Nómina'], ['eventos', 'Eventos'], ['productos', 'Utilidad por producto']];
+  const tabs: [string, string][] = [['resumen', 'Resumen del mes'], ['gastos', 'Gastos'], ['nomina', 'Nómina'], ['eventos', 'Eventos'], ['productos', 'Utilidad y reparto por producto']];
   const settings: [string, string][] = canCfg ? [['categorias', 'Categorías'], ['fijos', 'Gastos fijos mensuales'], ['deptos', 'Nómina: costo o gasto por departamento']] : [];
   return (
     <div className="space-y-4">
@@ -411,36 +411,106 @@ function LinkSales({ co, ev, events, onDone }: { co: string; ev: Ev; events: Ev[
 
 // ---------------------------------------------------------------- Utilidad por producto
 function ProductProfit({ co, products }: { co: string; products: Prod[] }) {
+  const { can, companies, user } = useAuth();
+  const canCfg = user?.role === 'director' || can('expenses', 'configure'); const canApply = canCfg || can('expenses', 'authorize');
+  const [mes, setMes] = usePersisted<string>('gastos.utilidad.mes', '');   // '' = todo el historial
   const [data, setData] = useState<Record<string, { qty: number; inc: number; cost: number; boughtQty: number }>>({});
+  const [splits, setSplits] = useState<Record<string, { company_id: string; pct: number }[]>>({});
+  const [apps, setApps] = useState<Record<string, { id: string; applied_name: string | null; created_at: string; detail: Record<string, number> }>>({});
+  const [edit, setEdit] = useState<Prod | null>(null); const [n, setN] = useState(0); const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => {
-    Promise.all([supabase.from('sale_lines').select('product_id,qty,amount_cents,sales!inner(company_id,cancelled_at)').eq('sales.company_id', co).is('sales.cancelled_at', null).not('product_id', 'is', null),
-      supabase.from('expenses').select('product_id,product_qty,amount_cents').eq('company_id', co).is('cancelled_at', null).eq('status', 'aprobado').not('product_id', 'is', null)]).then(([s, e]) => {
+    let sq = supabase.from('sale_lines').select('product_id,qty,amount_cents,sales!inner(company_id,cancelled_at,sold_on)').eq('sales.company_id', co).is('sales.cancelled_at', null).not('product_id', 'is', null);
+    if (mes) sq = sq.gte('sales.sold_on', `${mes}-01`).lte('sales.sold_on', lastDay(mes));
+    const ids = products.map(p => p.id);
+    Promise.all([sq,
+      // el costo por pieza sale de todas las compras registradas (no solo las del mes)
+      supabase.from('expenses').select('product_id,product_qty,amount_cents').eq('company_id', co).is('cancelled_at', null).eq('status', 'aprobado').not('product_id', 'is', null),
+      ids.length ? supabase.from('product_splits').select('product_id,company_id,pct').in('product_id', ids) : Promise.resolve({ data: [] }),
+      mes && ids.length ? supabase.from('profit_applications').select('id,product_id,applied_name,created_at,detail').in('product_id', ids).eq('month', `${mes}-01`).is('cancelled_at', null) : Promise.resolve({ data: [] }),
+    ]).then(([s, e, sp, pa]) => {
       const out: typeof data = {};
       const g = (id: string) => (out[id] ??= { qty: 0, inc: 0, cost: 0, boughtQty: 0 });
       for (const x of (s.data ?? []) as { product_id: string; qty: number; amount_cents: number }[]) { g(x.product_id).qty += Number(x.qty); g(x.product_id).inc += Number(x.amount_cents); }
       for (const x of (e.data ?? []) as { product_id: string; product_qty: number | null; amount_cents: number }[]) { g(x.product_id).cost += Number(x.amount_cents); g(x.product_id).boughtQty += Number(x.product_qty ?? 0); }
       setData(out);
+      const sm: typeof splits = {}; for (const x of (sp.data ?? []) as { product_id: string; company_id: string; pct: number }[]) (sm[x.product_id] ??= []).push({ company_id: x.company_id, pct: Number(x.pct) });
+      setSplits(sm);
+      const am: typeof apps = {}; for (const x of (pa.data ?? []) as ({ product_id: string } & (typeof apps)[string])[]) am[x.product_id] = x;
+      setApps(am);
     });
-  }, [co]);
+  }, [co, mes, n, products]);
   const rows = useMemo(() => products.map(p => {
     const d = data[p.id] ?? { qty: 0, inc: 0, cost: 0, boughtQty: 0 };
     const unit = d.boughtQty ? d.cost / d.boughtQty : p.cost_cents ?? null;   // costo por pieza: de las compras registradas o el costo capturado
     const soldCost = unit !== null ? unit * d.qty : null;
     return { p, d, unit, soldCost, profit: soldCost !== null ? d.inc - soldCost : null };
-  }).filter(r => r.d.qty || r.d.cost), [products, data]);
+  }).filter(r => r.d.qty || (!mes && r.d.cost)), [products, data, mes]);
+  const coName = (id: string) => companies.find(c => c.id === id)?.trade_name ?? '¿?';
+  const share = (pid: string, profit: number) => (splits[pid] ?? []).map(x => ({ ...x, amount: Math.round(profit * x.pct / 100) }));
+  async function apply(p: Prod, profit: number) {
+    const det: Record<string, number> = {}; for (const x of share(p.id, profit)) det[x.company_id] = x.amount;
+    const { error } = await supabase.from('profit_applications').insert({ product_id: p.id, month: `${mes}-01`, profit_cents: Math.round(profit), detail: det });
+    if (error) setMsg(error.message); else setN(x => x + 1);
+  }
+  async function unapply(id: string) {
+    const r = prompt('¿Por qué se desmarca? (queda en el historial)'); if (!r?.trim()) return;
+    const { error } = await supabase.from('profit_applications').update({ cancelled_at: new Date().toISOString(), cancel_reason: r.trim() }).eq('id', id);
+    if (error) setMsg(error.message); else setN(x => x + 1);
+  }
+  const months = useMemo(() => { const out: string[] = []; const d = new Date(`${todayMx().slice(0, 7)}-01T12:00:00Z`); for (let i = 0; i < 18; i++) { out.push(d.toISOString().slice(0, 7)); d.setUTCMonth(d.getUTCMonth() - 1); } return out; }, []);
   return (
     <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <select className={field} value={mes} onChange={e => setMes(e.target.value)}><option value="">Todo el historial</option>{months.map(m => <option key={m} value={m}>{ml(m)}</option>)}</select>
+        {!mes && <span className="text-xs text-slate-500">Elige un mes para ver el reparto entre empresas y marcar «ya se aplicó».</span>}
+      </div>
+      {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
       <div className="overflow-x-auto rounded-2xl bg-white shadow-sm"><table className="w-full text-sm">
         <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Producto</th><th className="px-3 py-2 text-right">Vendidas</th><th className="px-3 py-2 text-right">Ingresos</th>
-          <th className="px-3 py-2 text-right">Compradas</th><th className="px-3 py-2 text-right">Costo por pieza</th><th className="px-3 py-2 text-right">Utilidad de lo vendido</th></tr></thead>
-        <tbody>{rows.map(({ p, d, unit, profit }) => <tr key={p.id} className="border-t">
+          <th className="px-3 py-2 text-right">Compradas</th><th className="px-3 py-2 text-right">Costo por pieza</th><th className="px-3 py-2 text-right">Utilidad de lo vendido</th><th className="px-3 py-2">Reparto entre empresas</th>{mes && <th className="px-3 py-2">¿Ya se aplicó?</th>}</tr></thead>
+        <tbody>{rows.map(({ p, d, unit, profit }) => { const sp = splits[p.id] ?? []; const ap = apps[p.id]; return <tr key={p.id} className="border-t align-top">
           <td className="px-3 py-1.5 font-medium">{p.name}</td><td className="px-3 py-1.5 text-right">{d.qty}</td><td className="px-3 py-1.5 text-right">{money(d.inc)}</td>
           <td className="px-3 py-1.5 text-right">{d.boughtQty || '—'}{d.cost ? <span className="block text-xs text-slate-500">{money(d.cost)}</span> : null}</td>
           <td className="px-3 py-1.5 text-right">{unit !== null ? money(unit) : <span className="text-xs text-slate-400">sin costo</span>}</td>
-          <td className={`px-3 py-1.5 text-right font-semibold ${profit !== null && profit < 0 ? 'text-red-700' : 'text-green-700'}`}>{profit !== null ? <>{money(profit)}{d.inc ? <span className="block text-xs font-normal">{((profit / d.inc) * 100).toFixed(0)} %</span> : null}</> : '—'}</td></tr>)}
-          {!rows.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">Todavía no hay ventas ni compras de productos.</td></tr>}</tbody></table></div>
-      <p className="text-xs text-slate-500">Ejemplo: compras 10 camisas en $250 (gasto ligado al producto, 10 piezas) → $25 por pieza; vendes 10 a $50 → $500 de ingreso, $250 de costo, utilidad $250 (50 %). Si no hay compras registradas, se usa el costo capturado en el producto.</p>
+          <td className={`px-3 py-1.5 text-right font-semibold ${profit !== null && profit < 0 ? 'text-red-700' : 'text-green-700'}`}>{profit !== null ? <>{money(profit)}{d.inc ? <span className="block text-xs font-normal">{((profit / d.inc) * 100).toFixed(0)} %</span> : null}</> : '—'}</td>
+          <td className="px-3 py-1.5 text-xs">{sp.length ? (ap ? Object.entries(ap.detail) : share(p.id, profit ?? 0).map(x => [x.company_id, x.amount] as [string, number])).map(([cid, amt]) =>
+              <span key={cid} className="block">{coName(cid)} <b>{sp.find(x => x.company_id === cid)?.pct ?? '—'} %</b>{profit !== null ? ` · ${money(Number(amt))}` : ''}</span>)
+            : <span className="text-slate-400">Todo para esta empresa</span>}
+            {canCfg && <button className="mt-0.5 block text-brand underline" onClick={() => setEdit(p)}>{sp.length ? 'Cambiar' : 'Repartir…'}</button>}</td>
+          {mes && <td className="px-3 py-1.5 text-xs">{ap ? <span className="text-green-700">✓ Aplicado por {ap.applied_name}<span className="block text-slate-500">{new Date(ap.created_at).toLocaleDateString('es-MX')}</span>
+              {canApply && <button className="text-slate-500 underline" onClick={() => unapply(ap.id)}>Desmarcar</button>}</span>
+            : canApply && profit !== null ? <button className="rounded-lg border px-2 py-1 hover:bg-slate-50" onClick={() => apply(p, profit)}>☐ Marcar como aplicado</button> : <span className="text-amber-700">Pendiente</span>}</td>}
+        </tr>; })}
+          {!rows.length && <tr><td colSpan={mes ? 8 : 7} className="px-3 py-6 text-center text-slate-400">{mes ? 'No hubo ventas de productos en ese mes.' : 'Todavía no hay ventas ni compras de productos.'}</td></tr>}</tbody></table></div>
+      <p className="text-xs text-slate-500">Ejemplo: compras 10 camisas en $250 (gasto ligado al producto, 10 piezas) → $25 por pieza; vendes 10 a $50 → $500 de ingreso, $250 de costo, utilidad $250 (50 %). Si no hay compras registradas, se usa el costo capturado en el producto.
+        Con «Repartir…» decides qué porcentaje de la utilidad de cada producto le toca a cada empresa; al marcar «ya se aplicó» se guarda cuánto le tocó a cada una ese mes (con quién y cuándo), aunque después cambies los porcentajes.</p>
+      {edit && <SplitEditor p={edit} current={splits[edit.id] ?? []} onClose={() => setEdit(null)} onDone={() => { setEdit(null); setN(x => x + 1); }} />}
     </div>
+  );
+}
+
+function SplitEditor({ p, current, onClose, onDone }: { p: Prod; current: { company_id: string; pct: number }[]; onClose: () => void; onDone: () => void }) {
+  const { companies } = useAuth();
+  const [v, setV] = useState<Record<string, string>>(() => Object.fromEntries(current.map(x => [x.company_id, String(x.pct)])));
+  const [msg, setMsg] = useState<string | null>(null); const [busy, setBusy] = useState(false);
+  const sum = Object.values(v).reduce((s, x) => s + (Number(x) || 0), 0);
+  async function save() {
+    const rows = Object.entries(v).filter(([, x]) => Number(x) > 0).map(([company_id, x]) => ({ product_id: p.id, company_id, pct: Number(x) }));
+    if (rows.length && Math.abs(sum - 100) > 0.01) return setMsg('Los porcentajes deben sumar 100 %.');
+    setBusy(true);
+    const d = await supabase.from('product_splits').delete().eq('product_id', p.id);
+    const r = d.error ? d : rows.length ? await supabase.from('product_splits').insert(rows) : d;
+    setBusy(false); if (r.error) setMsg(r.error.message); else onDone();
+  }
+  return (
+    <Modal title={`Reparto de la utilidad: ${p.name}`} onClose={onClose}>
+      <p className="text-sm text-slate-600">¿Qué porcentaje de la utilidad le toca a cada empresa? Deja todo vacío para que se quede completa en la empresa que lo vende.</p>
+      <div className="space-y-1">{companies.map(c => <label key={c.id} className="flex items-center gap-2 text-sm"><span className="flex-1">{c.trade_name}</span>
+        <input type="number" min={0} max={100} step="0.01" className={`${field} w-24 text-right`} value={v[c.id] ?? ''} onChange={e => setV({ ...v, [c.id]: e.target.value })} /> %</label>)}</div>
+      <p className={`text-sm font-medium ${sum === 0 || Math.abs(sum - 100) < 0.01 ? 'text-green-700' : 'text-red-700'}`}>Suma: {sum} %</p>
+      {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
+      <button className={btn} disabled={busy} onClick={save}>Guardar reparto</button>
+    </Modal>
   );
 }
 
