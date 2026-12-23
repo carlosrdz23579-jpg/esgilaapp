@@ -1,6 +1,6 @@
 # esgilaapp — Sistema administrativo ESGILA (RR.HH. y nómina multiempresa)
 
-Stack: React + TypeScript + Tailwind (Vite) y Supabase. Decisiones fijas en `docs/ARQUITECTURA.md`.
+Stack: React + TypeScript + Tailwind (Vite) y Supabase. **Documento técnico vigente: `docs/TECNICO.md`** (arquitectura, seguridad, despliegue, operación). Decisiones originales en `docs/ARQUITECTURA.md`.
 
 ## Contenido
 

@@ -559,6 +559,7 @@ module.exports = {
   ['Junta mensual', 'Reporte imprimible del mes comparado con el anterior: alumnas, ventas, utilidad, gastos, eventos, prospectos y quejas'],
   ['Resumen', 'Alumnas activas y venta de planes de los últimos 6 meses; punto de equilibrio: cuántos planes se necesitan y cuántos faltan o sobran'],
   ['Altas y bajas', 'Altas y bajas del mes y motivos de baja'],
+  ['Retención', 'Cuánto tiempo se quedan las alumnas (activas y las que se fueron), qué porcentaje sigue después de 1, 3, 6 y 12 meses, tasa de bajas mensual y vida esperada, en qué antigüedad se van, bajas por grupo, retención por maestro titular y antigüedad del adeudo (0–30, 31–60, 61–90 y más de 90 días)'],
   ['Planes', 'Planes por disciplina y por horas; pagados del mes'],
   ['Ocupación de grupos', 'Alumnas por grupo y día contra el cupo (verde, amarillo ≥ 80 %, rojo lleno)'],
   ['Asistencia', 'Asistencia por clase y alumnas con más faltas (según el pase de lista)'],
