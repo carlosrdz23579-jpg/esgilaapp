@@ -24,7 +24,7 @@ const STATUS: Record<string, string> = { borrador: 'Borrador', en_revision: 'Pub
 
 type Detail = PeriodLine['detail'];
 interface Run { id: string; company_id: string; period_start: string; period_end: string; nominal_pay_date: string; status: string;
-  current_version: number; authorized_version: number | null; authorized_at: string | null }
+  current_version: number; authorized_version: number | null; authorized_at: string | null; review_deadline?: string | null }
 interface Line { employee_id: string; pay_date: string; gross_cents: number; deduction_cents: number; net_cents: number; reported_cents: number | null; detail: Detail }
 interface Version { version: number; note: string; restored_from: number | null; created_at: string; created_by: string }
 interface Conf { employee_id: string; version: number; decision: 'confirmada' | 'observacion'; comment: string | null; created_at: string }
@@ -228,7 +228,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
   async function status(action: 'publicar' | 'autorizar' | 'reabrir' | 'cancelar') {
     if (!run) return;
     const texts = {
-      publicar: 'Publicar a los empleados: cada quien verá SOLO su nómina y podrá confirmarla u observarla hasta las 18:00 de su día de pago. ¿Continuar?',
+      publicar: 'Publicar a los empleados: cada quien verá SOLO su nómina y podrá confirmarla u observarla hasta la fecha límite de esta nómina (la puedes cambiar después). ¿Continuar?',
       autorizar: `Autorizar la versión ${run.current_version}. Después nadie la puede modificar (solo el director puede reabrirla). ¿Autorizar?`,
       reabrir: 'Reabrir la nómina autorizada para corregirla. Queda registrado. ¿Reabrir?',
       cancelar: 'Cancelar esta nómina (no se borra; queda en el historial). ¿Cancelar?' };
@@ -278,6 +278,7 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
         <div className="text-sm">
           <p><b>Trabajo del {fdate(period.start)} al {fdate(period.end)}</b> · pago nominal {fdate(period.nominal)}</p>
           <p className="text-xs text-slate-500">{run ? <>Estado: <b>{STATUS[run.status]}</b> · versión {run.current_version}{run.status === 'en_revision' && <> · {confirmed} confirmada(s), {observed} con observación, {lines.length - confirmed - observed} sin confirmar</>}</> : 'Aún no calculada'}</p>
+          {run && run.status !== 'autorizada' && <DeadlineBox run={run} companyId={companyId} canEdit={canEdit} onChanged={onChanged} />}
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
           {canEdit && editable && <button disabled={busy} className={btn} onClick={calculate}>{run ? 'Recalcular (nueva versión)' : 'Calcular nómina'}</button>}
@@ -421,13 +422,13 @@ function MyPayroll() {
   }
 
   if (items.length === 0) return null;
-  const deadline = (payDate: string) => new Date(`${payDate}T18:00:00-06:00`);
+  const deadlineOf = (it: { run: Run; line: Line }) => it.run.review_deadline ? new Date(it.run.review_deadline) : new Date(`${it.line.pay_date}T18:00:00-06:00`);
   return (
     <section className="space-y-2">
       <h3 className="font-semibold">Mi nómina</h3>
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
       {items.map(it => {
-        const open = it.run.status === 'en_revision' && new Date() < deadline(it.line.pay_date);
+        const lim = deadlineOf(it); const open = it.run.status === 'en_revision' && new Date() < lim;
         return (
           <div key={it.run.id} className="space-y-2 rounded-xl bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -438,11 +439,11 @@ function MyPayroll() {
             <div className="flex flex-wrap items-center gap-2 text-sm">
               {it.run.status === 'autorizada' ? <span className="text-green-700">Autorizada</span>
                 : it.conf ? <span className={it.conf.decision === 'confirmada' ? 'text-green-700' : 'text-amber-700'}>{it.conf.decision === 'confirmada' ? '✓ La confirmaste' : `Dejaste una observación: ${it.conf.comment}`}</span>
-                : <span className="text-slate-500">Pendiente de tu revisión</span>}
+                : <span className="text-slate-500">Pendiente de tu revisión · tienes hasta el <b>{fmtLim(lim)}</b></span>}
               {open && <span className="grid w-full gap-2 sm:grid-cols-2">
                 <button className="rounded-2xl bg-green-600 px-5 py-4 text-base font-semibold text-white shadow-sm hover:bg-green-700" onClick={() => answer(it, 'confirmada')}>✓ Mi nómina está correcta</button>
                 <button className="rounded-2xl border-2 border-amber-400 bg-amber-50 px-5 py-4 text-base font-semibold text-amber-900 hover:bg-amber-100" onClick={() => answer(it, 'observacion')}>✋ Algo no está bien</button></span>}
-              {it.run.status === 'en_revision' && !open && <span className="ml-auto text-xs text-slate-500">El plazo de revisión terminó (18:00 del día de pago).</span>}
+              {it.run.status === 'en_revision' && !open && <span className="ml-auto text-xs text-slate-500">El plazo de revisión terminó el {fmtLim(lim)}.</span>}
             </div>
           </div>);
       })}
@@ -551,7 +552,7 @@ function LineEditor({ line, period, onCancel, onSave, busy }:
 
 /** Aviso grande en Inicio cuando el empleado tiene una nómina publicada por revisar. */
 export function PayrollReviewBanner() {
-  const [pending, setPending] = useState<{ net: number; start: string; end: string; pay: string } | null>(null);
+  const [pending, setPending] = useState<{ net: number; start: string; end: string; pay: string; lim: string } | null>(null);
   useEffect(() => {
     (async () => {
       const { data: { user } } = await supabase.auth.getUser(); if (!user) return;
@@ -560,11 +561,12 @@ export function PayrollReviewBanner() {
       const runs = await supabase.from('payroll_runs').select('*').eq('status', 'en_revision').order('nominal_pay_date', { ascending: false }).limit(3);
       for (const r of (runs.data as Run[]) ?? []) {
         const l = await supabase.from('payroll_lines').select('pay_date,net_cents').eq('run_id', r.id).eq('version', r.current_version).eq('employee_id', empId).maybeSingle();
-        if (!l.data || new Date() > new Date(`${(l.data as { pay_date: string }).pay_date}T18:00:00-06:00`)) continue;
+        const lim = r.review_deadline ? new Date(r.review_deadline) : new Date(`${(l.data as { pay_date: string }).pay_date}T18:00:00-06:00`);
+        if (!l.data || new Date() > lim) continue;
         const c = await supabase.from('payroll_confirmations').select('decision').eq('run_id', r.id).eq('employee_id', empId).eq('version', r.current_version).limit(1);
         if ((c.data ?? []).length) continue;
         const ln = l.data as { pay_date: string; net_cents: number };
-        setPending({ net: ln.net_cents, start: r.period_start, end: r.period_end, pay: ln.pay_date }); return;
+        setPending({ net: ln.net_cents, start: r.period_start, end: r.period_end, pay: ln.pay_date, lim: lim.toISOString() }); return;
       }
     })();
   }, []);
@@ -574,8 +576,41 @@ export function PayrollReviewBanner() {
     <button onClick={go} className="flex w-full flex-wrap items-center gap-4 rounded-2xl bg-gradient-to-r from-green-600 to-emerald-500 p-5 text-left text-white shadow-md transition hover:shadow-lg">
       <span className="text-4xl">💵</span>
       <span className="min-w-0 flex-1"><span className="block text-lg font-bold">Tu nómina ya está lista para revisar</span>
-        <span className="block text-sm text-white/90">Trabajo del {fdate(pending.start)} al {fdate(pending.end)} · pago el {fdate(pending.pay)} · tienes hasta las 18:00 de ese día</span></span>
+        <span className="block text-sm text-white/90">Trabajo del {fdate(pending.start)} al {fdate(pending.end)} · pago el {fdate(pending.pay)} · revísala antes del <b>{fmtLim(new Date(pending.lim))}</b></span></span>
       <span className="rounded-xl bg-white px-5 py-3 text-base font-bold text-green-700">Revisar mi nómina · {formatMXN(pending.net)}</span>
     </button>
+  );
+}
+
+const fmtLim = (d: Date) => d.toLocaleString('es-MX', { timeZone: 'America/Mexico_City', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const toLocalInput = (d: Date) => { const z = new Date(d.toLocaleString('en-US', { timeZone: 'America/Mexico_City' })); const p = (n: number) => String(n).padStart(2, '0');
+  return `${z.getFullYear()}-${p(z.getMonth() + 1)}-${p(z.getDate())}T${p(z.getHours())}:${p(z.getMinutes())}`; };
+/** Fecha y hora límite para que los empleados revisen esta nómina, y el valor por defecto de la sucursal. */
+function DeadlineBox({ run, companyId, canEdit, onChanged }: { run: Run; companyId: string; canEdit: boolean; onChanged: () => void }) {
+  const [def, setDef] = useState<{ days: number; time: string } | null>(null); const [edit, setEdit] = useState(false); const [val, setVal] = useState(''); const [msg, setMsg] = useState<string | null>(null);
+  const [editDef, setEditDef] = useState(false);
+  useEffect(() => { supabase.from('companies').select('payroll_review_days,payroll_review_time').eq('id', companyId).single().then(r => { const d = r.data as { payroll_review_days: number; payroll_review_time: string } | null; if (d) setDef({ days: d.payroll_review_days, time: d.payroll_review_time.slice(0, 5) }); }); }, [companyId]);
+  const fallback = def ? new Date(`${new Date(new Date(`${run.period_end}T12:00:00Z`).getTime() + def.days * 86400000).toISOString().slice(0, 10)}T${def.time}:00-06:00`) : null;
+  const lim = run.review_deadline ? new Date(run.review_deadline) : fallback;
+  async function save() {
+    const { error } = await supabase.rpc('set_review_deadline', { p_run: run.id, p_deadline: new Date(`${val}:00-06:00`).toISOString() });
+    if (error) setMsg(error.message); else { setEdit(false); onChanged(); }
+  }
+  async function saveDef() {
+    if (!def) return; const { error } = await supabase.rpc('set_review_defaults', { p_company: companyId, p_days: def.days, p_time: def.time });
+    if (error) setMsg(error.message); else setEditDef(false);
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+      <span>⏰ Fecha límite para que revisen su nómina: <b>{lim ? fmtLim(lim) : '…'}</b>{!run.review_deadline && run.status === 'borrador' && ' (se pone al publicar)'}</span>
+      {canEdit && !edit && <button className="text-brand underline" onClick={() => { setVal(lim ? toLocalInput(lim) : ''); setEdit(true); }}>Cambiar</button>}
+      {edit && <><input type="datetime-local" className="rounded border px-2 py-1" value={val} onChange={e => setVal(e.target.value)} />
+        <button className="rounded bg-brand px-2 py-1 text-white" disabled={!val} onClick={save}>Guardar</button><button onClick={() => setEdit(false)}>Cancelar</button></>}
+      {canEdit && def && !editDef && <button className="text-slate-400 underline" onClick={() => setEditDef(true)}>Por defecto: {def.days} día(s) después del último día trabajado, a las {def.time}</button>}
+      {editDef && def && <span className="flex items-center gap-1">Por defecto:<input type="number" min={0} max={31} className="w-14 rounded border px-1 py-0.5" value={def.days} onChange={e => setDef({ ...def, days: +e.target.value })} />
+        días después del último día trabajado, a las<input type="time" className="rounded border px-1 py-0.5" value={def.time} onChange={e => setDef({ ...def, time: e.target.value })} />
+        <button className="rounded bg-brand px-2 py-0.5 text-white" onClick={saveDef}>Guardar</button><button onClick={() => setEditDef(false)}>Cancelar</button></span>}
+      {msg && <span className="text-red-700">{msg}</span>}
+    </div>
   );
 }
