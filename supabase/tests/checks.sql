@@ -1382,7 +1382,7 @@ begin
   insert into public.products (company_id, category, name, price_cents) values (vin, 'evento', 'Flores prueba', 30000) returning id into pr;
   s1 := public.register_sale(vin, null, 'Mostrador', jsonb_build_array(jsonb_build_object('kind','producto','product_id',pr,'qty',1,'description','Flores','amount_cents',30000)),
     jsonb_build_array(jsonb_build_object('payment_method_id',ef,'amount_cents',30000)));
-  update public.products set event_id = ev where id = pr;
+  insert into public.product_events (product_id, event_id) values (pr, ev);
   s2 := public.register_sale(vin, null, 'Mostrador', jsonb_build_array(jsonb_build_object('kind','producto','product_id',pr,'qty',1,'description','Flores','amount_cents',30000)),
     jsonb_build_array(jsonb_build_object('payment_method_id',ef,'amount_cents',30000)));
   if (select event_id from public.sale_lines where sale_id = s2) is distinct from ev then raise exception 'la venta nueva no tomó el evento del producto'; end if;
@@ -1390,4 +1390,29 @@ begin
   if n <> 1 or (select event_id from public.sale_lines where sale_id = s1) is distinct from ev then raise exception 'no ligó la venta anterior (%)', n; end if;
   reset role;
   raise notice 'OK: productos ligados a evento';
+end $$;
+
+-- 0068: producto en varios eventos → se liga al más próximo
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        ef uuid := (select id from public.payment_methods where name = 'Efectivo');
+        e1 uuid; e2 uuid; e3 uuid; pr uuid; s1 uuid; s2 uuid; t date := app.today_mx();
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  begin perform public.open_cash(vin, 0); exception when others then null; end;
+  insert into public.events (company_id, name, date) values (vin, 'Intramural 1', t - 30) returning id into e1;
+  insert into public.events (company_id, name, date) values (vin, 'Intramural 2', t + 20) returning id into e2;
+  insert into public.events (company_id, name, date) values (vin, 'Intramural 3', t + 90) returning id into e3;
+  insert into public.products (company_id, category, name, price_cents) values (vin, 'indumentaria', 'Leotardo intramural', 85000) returning id into pr;
+  insert into public.product_events (product_id, event_id) values (pr, e1), (pr, e2), (pr, e3);
+  s1 := public.register_sale(vin, null, 'Mostrador', jsonb_build_array(jsonb_build_object('kind','producto','product_id',pr,'qty',1,'description','Leo','amount_cents',85000)),
+    jsonb_build_array(jsonb_build_object('payment_method_id',ef,'amount_cents',85000)));
+  if (select event_id from public.sale_lines where sale_id = s1) is distinct from e2 then raise exception 'no tomó el evento más próximo'; end if;
+  s2 := public.register_sale(vin, null, 'Mostrador', jsonb_build_array(jsonb_build_object('kind','producto','product_id',pr,'qty',1,'description','Leo','amount_cents',85000,'event_id',e3)),
+    jsonb_build_array(jsonb_build_object('payment_method_id',ef,'amount_cents',85000)));
+  if (select event_id from public.sale_lines where sale_id = s2) is distinct from e3 then raise exception 'no respetó el evento elegido a mano'; end if;
+  reset role;
+  raise notice 'OK: producto en varios eventos';
 end $$;
