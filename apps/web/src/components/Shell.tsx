@@ -172,8 +172,9 @@ export default function Shell() {
       {open && <div className="fixed inset-0 z-[45] bg-black/40 md:hidden" onClick={() => setOpen(false)} />}
       <aside className={`fixed inset-y-0 left-0 z-50 flex ${compact ? 'w-[4.5rem]' : 'w-64'} transform flex-col bg-gradient-to-b from-[#1e1b2e] via-[#241f3a] to-[#1a1726] transition md:sticky md:top-0 md:h-screen md:shrink-0 md:translate-x-0 ${open ? '' : '-translate-x-full'}`}>
         <div className={`flex items-center gap-2 px-4 pb-3 pt-5 ${compact ? 'justify-center px-2' : ''}`}>
-          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-brand text-lg font-bold text-white shadow-lg shadow-brand/30">E</div>
-          {!compact && <div className="min-w-0"><div className="font-semibold leading-tight text-white">ESGILA</div><div className="text-[11px] text-white/50">Administración</div></div>}
+          {compact ? <img src="/logo-dark.png" alt="ESGILA" className="h-10 w-auto max-w-none" />
+            : <div className="flex w-full flex-col items-center gap-1"><img src="/logo-dark.png" alt="ESGILA" className="h-20 w-auto max-w-none" />
+              <div className="text-xs italic tracking-wide text-white/70">En busca de la excelencia</div></div>}
         </div>
         <MenuSearch entries={entries} compact={compact} />
         <nav className="flex-1 space-y-4 overflow-y-auto px-3 pb-4 pt-2">

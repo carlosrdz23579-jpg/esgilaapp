@@ -85,7 +85,7 @@ function Entry({ co, prods, qty, canEdit, onDone }: { co: string; prods: P[]; qt
     if (!rows.length) return setMsg('Escribe cuántas piezas.');
     setBusy(true); const { error } = await supabase.from('stock_moves').insert(rows); setBusy(false);
     if (error) return setMsg(error.message); setQ({}); setNote('');
-    setMsg(kind === 'entrada' && !canAuth ? `Registrado: ${rows.reduce((n, r) => n + r.qty, 0)} piezas. Queda PENDIENTE DE AUTORIZAR (no suma al inventario hasta que lo autoricen; aparece en Movimientos).` : `Listo: ${rows.reduce((n, r) => n + r.qty, 0)} piezas.`); onDone();
+    setMsg(!canAuth && rows.some(r => r.qty > 0) ? `Registrado. Lo que suma piezas queda PENDIENTE DE AUTORIZAR (no cuenta en existencias hasta que lo autoricen; aparece en Movimientos y en Pendientes).` : `Listo: ${rows.reduce((n, r) => n + r.qty, 0)} piezas.`); onDone();
   }
   return (
     <form onSubmit={save} className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
@@ -108,13 +108,14 @@ function Count({ co, prods, qty, canEdit, onDone }: { co: string; prods: P[]; qt
   const [month] = useState(todayMx().slice(0, 7)); const [c, setC] = useState<Record<string, string>>({}); const [msg, setMsg] = useState<string | null>(null); const [busy, setBusy] = useState(false);
   const rows = useMemo(() => prods.flatMap(p => sizesOf(p).map(z => ({ p, z, key: `${p.id}|${z}`, sys: qty(p.id, z) }))), [prods, qty]);
   const diffs = rows.filter(r => c[r.key] !== undefined && c[r.key] !== '' && parseInt(c[r.key], 10) !== r.sys);
+  const { can, user } = useAuth(); const canAuth = user?.role === 'director' || can('expenses', 'authorize');
   async function apply() {
     if (!diffs.length) return setMsg('No hay diferencias que aplicar.');
     if (!confirm(`Se registrarán ${diffs.length} diferencias del conteo de ${ml(month)}. ¿Continuar?`)) return;
     setBusy(true); setMsg(null);
     const { error } = await supabase.from('stock_moves').insert(diffs.map(r => ({ company_id: co, product_id: r.p.id, size: r.z, qty: parseInt(c[r.key], 10) - r.sys, kind: 'conteo',
       count_month: `${month}-01`, note: `Conteo de ${ml(month)}: había ${r.sys}, se contaron ${parseInt(c[r.key], 10)}` })));
-    setBusy(false); if (error) return setMsg(error.message); setC({}); setMsg('Conteo aplicado.'); onDone();
+    setBusy(false); if (error) return setMsg(error.message); setC({}); setMsg(!canAuth && diffs.some(r => parseInt(c[r.key], 10) > r.sys) ? 'Conteo aplicado. Las diferencias que suman piezas quedan PENDIENTES DE AUTORIZAR (las que restan ya se aplicaron).' : 'Conteo aplicado.'); onDone();
   }
   if (!canEdit) return <p className="text-sm text-slate-500">No tienes permiso para hacer el conteo.</p>;
   return (

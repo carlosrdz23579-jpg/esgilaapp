@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth';
 import { usePersisted } from '../lib/usePersisted';
 import { Modal, TimeSelect, ModuleTabs } from './ui';
 import Warmup from './Warmup';
+import { OffForm } from './PersonalDays';
 
 const field = 'rounded-lg border border-slate-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
 const btn = 'rounded-lg bg-brand px-3 py-1.5 text-sm font-medium text-white disabled:opacity-60';
@@ -459,6 +460,11 @@ function ReviewPlans({ companyId }: { companyId: string }) {
 }
 
 // ---------------------------------------------------------------------------
+interface DayOff { id: string; kind: string; title: string; date_from: string; date_to: string; paid: boolean; all_employees: boolean; employee_ids: string[]; department_ids: string[]; group_ids: string[]; note: string | null; author_name: string | null }
+const OFF_CLS: Record<string, { label: string; cls: string; icon: string }> = {
+  inhabil: { label: 'Día inhábil', cls: 'bg-violet-100 text-violet-800', icon: '⛔' }, vacaciones: { label: 'Vacaciones', cls: 'bg-teal-100 text-teal-800', icon: '🏖️' },
+  permiso: { label: 'Permiso', cls: 'bg-sky-100 text-sky-800', icon: '📝' }, incapacidad: { label: 'Incapacidad', cls: 'bg-orange-100 text-orange-800', icon: '🩹' },
+};
 const KIND: Record<string, { label: string; cls: string }> = {
   evento: { label: 'Evento', cls: 'bg-indigo-100 text-indigo-800' }, competencia: { label: 'Competencia', cls: 'bg-rose-100 text-rose-800' },
   junta: { label: 'Junta', cls: 'bg-amber-100 text-amber-800' }, festivo: { label: 'Día festivo / sin clases', cls: 'bg-slate-200 text-slate-700' },
@@ -495,6 +501,22 @@ function Events({ companyId }: { companyId: string }) {
     if (error) setMsg(error.message); else setEvs((data as Ev[]) ?? []);
   }, [companyId, first, last]);
   useEffect(() => { load(); }, [load]);
+  // Días inhábiles, vacaciones y permisos del personal (de Asistencia), también en el calendario
+  const canOff = can('payroll_hours', 'edit') || can('payroll', 'edit');
+  const [offs, setOffs] = useState<DayOff[]>([]); const [openOff, setOpenOff] = useState<DayOff | null>(null); const [offForm, setOffForm] = useState<string | null>(null);
+  const [offOpts, setOffOpts] = useState<{ emps: { id: string; full_name: string; department_id: string | null; group_id: string | null }[]; deps: { id: string; name: string }[]; grps: { id: string; name: string }[] }>({ emps: [], deps: [], grps: [] });
+  const loadOffs = useCallback(() => {
+    supabase.from('day_offs').select('*').eq('company_id', companyId).is('cancelled_at', null).lte('date_from', last).gte('date_to', first).then(r => setOffs((r.data as DayOff[]) ?? []));
+  }, [companyId, first, last]);
+  useEffect(() => { loadOffs(); }, [loadOffs]);
+  useEffect(() => {
+    Promise.all([supabase.from('employees').select('id,full_name,department_id,group_id').eq('company_id', companyId).eq('state', 'activo').order('full_name'),
+      supabase.from('departments').select('id,name').eq('company_id', companyId).order('name'), supabase.from('groups').select('id,name').eq('company_id', companyId).order('name')])
+      .then(([e, d, g]) => setOffOpts({ emps: (e.data as typeof offOpts.emps) ?? [], deps: d.data ?? [], grps: g.data ?? [] }));
+  }, [companyId]);
+  const offsOn = (iso: string) => offs.filter(o => o.date_from <= iso && o.date_to >= iso);
+  const offWho = (o: DayOff) => o.all_employees ? 'Todo el personal' : [...o.department_ids.map(id => `Depto. ${offOpts.deps.find(x => x.id === id)?.name ?? ''}`), ...o.group_ids.map(id => `Grupo ${offOpts.grps.find(x => x.id === id)?.name ?? ''}`),
+    ...o.employee_ids.map(id => offOpts.emps.find(x => x.id === id)?.full_name ?? 'empleado')].join(', ');
   const days = Array.from({ length: +last.slice(8) }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
   const on = (iso: string) => evs.filter(e => e.date <= iso && (e.end_date ?? e.date) >= iso);
   const offset = new Date(first + 'T12:00:00Z').getUTCDay();
@@ -523,7 +545,9 @@ function Events({ companyId }: { companyId: string }) {
         <b className="w-40 text-center capitalize">{monthLabel(month)}</b>
         <button className="rounded border px-2" onClick={() => setMonth(addMonth(month, 1))}>›</button>
         <span className="flex flex-wrap gap-1 text-[11px]">{Object.entries(KIND).map(([k, v]) => <span key={k} className={`rounded px-1.5 ${v.cls}`}>{v.label}</span>)}</span>
-        {canEdit && <button className={`${btn} ml-auto`} onClick={() => setForm({ date: todayMx(), kind: 'evento' })}>+ Evento</button>}
+        <span className="flex flex-wrap gap-1 text-[11px]">{Object.entries(OFF_CLS).map(([k, v]) => <span key={k} className={`rounded px-1.5 ${v.cls}`}>{v.label}</span>)}</span>
+        <span className="ml-auto flex gap-2">{canOff && <button className="rounded-xl border px-3 py-2 text-sm" onClick={() => setOffForm(todayMx())}>+ Día inhábil o vacaciones</button>}
+          {canEdit && <button className={btn} onClick={() => setForm({ date: todayMx(), kind: 'evento' })}>+ Evento</button>}</span>
       </div>
       {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
       <div className="grid grid-cols-7 gap-1 text-xs">
@@ -533,6 +557,8 @@ function Events({ companyId }: { companyId: string }) {
           <div key={iso} onDoubleClick={() => canEdit && setForm({ date: iso, kind: 'evento' })}
             className={`min-h-[5.5rem] rounded-lg border bg-white p-1.5 ${iso === todayMx() ? 'border-brand ring-1 ring-brand' : ''}`}>
             <b>{+iso.slice(8)}</b>
+            {offsOn(iso).map(o => <button key={o.id} onClick={() => setOpenOff(o)} className={`mt-0.5 block w-full truncate rounded px-1 text-left ${OFF_CLS[o.kind]?.cls ?? ''}`}>
+              {OFF_CLS[o.kind]?.icon} {o.title}{o.all_employees ? '' : ' 👥'}</button>)}
             {on(iso).map(e => <button key={e.id} onClick={() => setOpen(e)} className={`mt-0.5 block w-full truncate rounded px-1 text-left ${KIND[e.kind]?.cls ?? ''}`}>
               {e.audience === 'dirigido' ? '👥 ' : ''}{e.start_time ? `${e.start_time} ` : ''}{e.title}</button>)}
           </div>))}
@@ -566,6 +592,16 @@ function Events({ companyId }: { companyId: string }) {
           </div>
         </div>
         <div className="flex gap-2"><button className={btn} onClick={save}>Guardar</button><button className="text-sm" onClick={() => setForm(null)}>Cancelar</button></div>
+      </Modal>}
+      {offForm && <Modal title="Día inhábil, vacaciones o permiso" onClose={() => setOffForm(null)}>
+        <OffForm companyId={companyId} emps={offOpts.emps} deps={offOpts.deps} grps={offOpts.grps} defDate={offForm} onClose={() => setOffForm(null)} onDone={() => { setOffForm(null); loadOffs(); }} />
+      </Modal>}
+      {openOff && <Modal title={openOff.title} onClose={() => setOpenOff(null)}>
+        <p className="text-sm"><span className={`rounded px-1.5 text-xs ${OFF_CLS[openOff.kind]?.cls}`}>{OFF_CLS[openOff.kind]?.label}</span>{' '}
+          {openOff.date_from}{openOff.date_to !== openOff.date_from ? ` al ${openOff.date_to}` : ''} · {openOff.paid ? <b className="text-green-700">se paga</b> : <b className="text-amber-700">no se paga</b>}</p>
+        <p className="text-sm">Aplica a: {offWho(openOff)}</p>
+        {openOff.note && <p className="whitespace-pre-wrap text-sm">{openOff.note}</p>}
+        <p className="text-xs text-slate-500">Registró: {openOff.author_name}. No cuenta como falta en el checador ni en la nómina. Se cambia o cancela en Asistencia del personal → Días inhábiles y vacaciones.</p>
       </Modal>}
       {open && <Modal title={open.title} onClose={() => setOpen(null)}>
         <p className="text-sm"><span className={`rounded px-1.5 text-xs ${KIND[open.kind]?.cls}`}>{KIND[open.kind]?.label}</span>{' '}

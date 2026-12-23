@@ -1424,7 +1424,7 @@ declare dir uuid := (select id from public.app_users where email = 'aldost228@gm
         vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
         emp uuid := (select id from public.employees where company_id = vin limit 1);
         cat uuid := (select id from public.expense_categories where company_id = vin limit 1);
-        pr uuid; ex uuid; sm uuid; t uuid; ok boolean;
+        pr uuid; ex uuid; sm uuid; sm2 uuid; t uuid; ok boolean;
 begin
   insert into public.permission_grants (user_id, module, action, company_id) values (hc, 'expenses', 'edit', vin), (hc, 'billing', 'configure', vin), (hc, 'billing', 'edit', vin);
   perform set_config('request.jwt.claim.sub', dir::text, true);
@@ -1446,6 +1446,10 @@ begin
   if (select status from public.expenses where id = ex) <> 'pendiente' then raise exception 'el gasto sin permiso de autorizar no quedó pendiente'; end if;
   insert into public.stock_moves (company_id, product_id, qty, kind) values (vin, pr, 10, 'entrada') returning id into sm;
   if coalesce((select qty from public.stock_levels where product_id = pr), 0) <> 0 then raise exception 'la entrada pendiente sumó inventario'; end if;
+  insert into public.stock_moves (company_id, product_id, qty, kind, note) values (vin, pr, 5, 'ajuste', 'aparecieron') returning id into sm2;
+  if (select status from public.stock_moves where id = sm2) <> 'pendiente' then raise exception 'el ajuste que suma no quedó pendiente'; end if;
+  insert into public.stock_moves (company_id, product_id, qty, kind, note) values (vin, pr, -1, 'merma', 'rota') returning id into sm2;
+  if (select status from public.stock_moves where id = sm2) <> 'aprobado' then raise exception 'la merma quedó pendiente'; end if;
   ok := false; begin perform public.review_purchase('gasto', ex, true); exception when others then ok := true; end;
   if not ok then raise exception 'se autorizó a sí mismo'; end if;
   reset role;
@@ -1455,7 +1459,7 @@ begin
   perform public.review_purchase('gasto', ex, true);
   perform public.review_purchase('entrada', sm, true);
   if (select status from public.expenses where id = ex) <> 'aprobado' then raise exception 'no autorizó el gasto'; end if;
-  if (select qty from public.stock_levels where product_id = pr) <> 10 then raise exception 'la entrada autorizada no sumó'; end if;
+  if (select qty from public.stock_levels where product_id = pr) <> 9 then raise exception 'la entrada autorizada no sumó (10 − 1 de merma; el ajuste sigue pendiente)'; end if;
   reset role;
   raise notice 'OK: inhábiles, registro manual, tareas y compras con autorización';
 end $$;

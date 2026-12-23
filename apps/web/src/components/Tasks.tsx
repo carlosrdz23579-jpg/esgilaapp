@@ -32,7 +32,7 @@ export default function Tasks() {
     const add = (i: Item) => { if (i.count > 0) out.push(i); };
     if (isDir || can('expenses', 'authorize')) jobs.push((async () => {
       add({ key: 'gastos', label: 'Gastos por autorizar', count: await cnt(supabase.from('expenses').select('id', { count: 'exact', head: true }).in('company_id', ids).eq('status', 'pendiente').is('cancelled_at', null)), tone: 'red', act: () => go('reportes:gastos', ['gastos.tab', 'gastos']) });
-      add({ key: 'entradas', label: 'Entradas de inventario por autorizar', count: await cnt(supabase.from('stock_moves').select('id', { count: 'exact', head: true }).in('company_id', ids).eq('status', 'pendiente')), tone: 'red', act: () => go('productos:inventario', ['inv.tab', 'movimientos']) });
+      add({ key: 'entradas', label: 'Inventario por autorizar (entradas y ajustes)', count: await cnt(supabase.from('stock_moves').select('id', { count: 'exact', head: true }).in('company_id', ids).eq('status', 'pendiente')), tone: 'red', act: () => go('productos:inventario', ['inv.tab', 'movimientos']) });
     })());
     if (isDir || can('payroll', 'authorize')) jobs.push((async () => {
       add({ key: 'prestamos', label: 'Préstamos y adelantos por autorizar', count: await cnt(supabase.from('loans').select('id', { count: 'exact', head: true }).in('company_id', ids).eq('status', 'pendiente')), tone: 'red', act: () => go('empleados') });

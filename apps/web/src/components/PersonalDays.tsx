@@ -114,8 +114,8 @@ export function DayOffs({ companyId }: { companyId: string }) {
 }
 const addD = (s: string, n: number) => new Date(new Date(`${s}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
 
-function OffForm({ companyId, emps, deps, grps, onClose, onDone }: { companyId: string; emps: Emp[]; deps: { id: string; name: string }[]; grps: { id: string; name: string }[]; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ kind: 'inhabil', title: '', from: todayMx(), to: todayMx(), paid: true, all: true, note: '' });
+export function OffForm({ companyId, emps, deps, grps, onClose, onDone, defDate }: { companyId: string; emps: Emp[]; deps: { id: string; name: string }[]; grps: { id: string; name: string }[]; onClose: () => void; onDone: () => void; defDate?: string }) {
+  const [f, setF] = useState({ kind: 'inhabil', title: '', from: defDate ?? todayMx(), to: defDate ?? todayMx(), paid: true, all: true, note: '' });
   const [sel, setSel] = useState<{ e: Set<string>; d: Set<string>; g: Set<string> }>({ e: new Set(), d: new Set(), g: new Set() });
   const [q, setQ] = useState(''); const [msg, setMsg] = useState<string | null>(null); const [busy, setBusy] = useState(false);
   const tog = (k: 'e' | 'd' | 'g', id: string) => setSel(s => { const n = new Set(s[k]); if (n.has(id)) n.delete(id); else n.add(id); return { ...s, [k]: n }; });
