@@ -1487,3 +1487,39 @@ begin
   reset role;
   raise notice 'OK: gastos compartidos';
 end $$;
+
+-- 0077: endurecimiento de seguridad
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        hc uuid := (select id from public.app_users where email = 'hc@x.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        car uuid := (select id from public.companies where trade_name = 'ESGILA CAR');
+        cat uuid := (select id from public.expense_categories where company_id = vin limit 1);
+        stu uuid := (select id from public.students where company_id = car limit 1);
+        ex uuid; ok boolean; n int;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  insert into public.expenses (company_id, month, category_id, description, amount_cents) values (vin, date_trunc('month', app.today_mx())::date, cat, 'Seguridad', 1000) returning id into ex;
+  reset role;
+  perform set_config('request.jwt.claim.sub', hc::text, true);
+  set local role authenticated;
+  -- hc tiene gastos en Viñedos, no en CAR: no puede mover el gasto a CAR
+  ok := false; begin update public.expenses set company_id = car where id = ex; exception when others then ok := true; end;
+  if not ok and (select company_id from public.expenses where id = ex) = car then raise exception 'movió un gasto a otra sucursal'; end if;
+  -- contadores de folio: sin acceso directo
+  ok := false; begin perform 1 from public.folio_counters limit 1; exception when others then ok := true; end;
+  if not ok then raise exception 'se leen los contadores de folio'; end if;
+  -- saldo a favor de una alumna de otra sucursal sin permiso
+  if stu is not null and not exists (select 1 from public.permission_grants where user_id = hc and company_id = car and revoked_at is null) then
+    ok := false; begin perform public.student_credit(stu); exception when others then ok := true; end;
+    if not ok then raise exception 'vio el saldo de una alumna sin permiso'; end if;
+  end if;
+  -- la bitácora no se escribe directo
+  ok := false; begin insert into public.audit_log (table_name, row_id, action) values ('x', 'x', 'INSERT'); exception when others then ok := true; end;
+  if not ok then raise exception 'escribió en la bitácora'; end if;
+  reset role;
+  select count(*) into n from pg_policies where schemaname = 'public' and cmd = 'UPDATE' and with_check = 'true';
+  if n > 0 then raise exception 'quedan % políticas UPDATE sin revisión de la fila nueva', n; end if;
+  raise notice 'OK: seguridad';
+end $$;
