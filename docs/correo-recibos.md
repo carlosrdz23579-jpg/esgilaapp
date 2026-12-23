@@ -53,3 +53,10 @@ En el SQL Editor, corre `0074_recibos_por_correo.sql`.
 - Una sucursal que no quiera mandar recibos automáticos se apaga con `companies.email_receipts = false`. El botón manual sigue funcionando.
 - Si una alumna no tiene correo, el recibo queda marcado "sin correo" y no se manda nada.
 - Si la cuenta no está configurada, cerrar la caja funciona igual: solo no se mandan correos.
+
+## Si el correo no es de Gmail
+
+Usa los mismos secretos (`GMAIL_USER` es el correo y `GMAIL_APP_PASSWORD` es su contraseña, o la contraseña de aplicación si el proveedor la pide) y agrega el servidor de salida:
+
+- Outlook / Microsoft 365: `SMTP_HOST=smtp.office365.com`, `SMTP_PORT=587`
+- Hosting propio (cPanel, GoDaddy, etc.): el servidor SMTP que te da el proveedor, normalmente con puerto 465

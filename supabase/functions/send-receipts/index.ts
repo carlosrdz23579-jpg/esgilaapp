@@ -50,7 +50,9 @@ Deno.serve(async req => {
     admin.from('companies').select('id,trade_name,email_receipts').in('id', coIds),
   ]);
 
-  const smtp = new SMTPClient({ connection: { hostname: 'smtp.gmail.com', port: 465, tls: true, auth: { username: GMAIL_USER, password: GMAIL_PASS } } });
+  // Gmail por omisión; para otro proveedor (Outlook, hosting propio) se ponen SMTP_HOST y SMTP_PORT
+  const host = Deno.env.get('SMTP_HOST') || 'smtp.gmail.com'; const port = Number(Deno.env.get('SMTP_PORT') || 465);
+  const smtp = new SMTPClient({ connection: { hostname: host, port, tls: port === 465, auth: { username: GMAIL_USER, password: GMAIL_PASS } } });
   let nSent = 0, nSkip = 0; const errors: string[] = []; const log: Record<string, unknown>[] = [];
   // un correo por recibo: junta los pagos de la misma venta
   for (const sale of sales ?? []) {
