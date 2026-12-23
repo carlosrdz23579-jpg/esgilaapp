@@ -43,6 +43,7 @@ export default function Tasks() {
     if (isDir || can('cashbox', 'configure')) jobs.push((async () => {
       add({ key: 'cancel', label: 'Cancelaciones de recibos por autorizar', count: await cnt(supabase.from('sales').select('id', { count: 'exact', head: true }).in('company_id', ids).not('cancel_requested_at', 'is', null).is('cancelled_at', null)), tone: 'red', act: () => go('caja', ['caja.tab', 'hoy']) });
       add({ key: 'proofs', label: 'Transferencias de papás por verificar', count: await cnt(supabase.from('proofs').select('id', { count: 'exact', head: true }).in('company_id', ids).eq('kind', 'transferencia').is('verified_at', null).is('voided_at', null)), tone: 'amber', act: () => go('caja', ['caja.tab', 'hoy']) });
+      add({ key: 'recibos', label: 'Recibos pendientes de mandar por correo', count: await cnt(supabase.from('sales').select('id', { count: 'exact', head: true }).in('company_id', ids).eq('receipt_hold', true).is('cancelled_at', null)), tone: 'amber', act: () => go('caja', ['caja.tab', 'hoy']) });
       add({ key: 'bank', label: 'Depósitos del banco por conciliar', count: await cnt(supabase.from('bank_movements').select('id', { count: 'exact', head: true }).in('company_id', ids).eq('status', 'pendiente')), tone: 'amber', act: () => go('caja', ['caja.tab', 'conciliacion']) });
     })());
     if (['view', 'edit', 'create', 'configure'].some(x => can('students', x))) jobs.push((async () => {

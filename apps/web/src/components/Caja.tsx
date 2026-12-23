@@ -26,7 +26,7 @@ interface Session { id: string; company_id: string; opened_by: string; opened_na
 interface Method { id: string; name: string; kind: string }
 interface Stu { id: string; full_name: string; family_id: string | null; photo_path: string | null; kind: string; is_active: boolean }
 interface Prod { id: string; name: string; category: string; price_cents: number; sizes?: string[]; event_id?: string | null }
-interface Sale { id: string; folio: number; student_id: string | null; customer_name: string | null; sold_at: string; total_cents: number; seller_name: string | null;
+interface Sale { receipt_hold?: boolean; id: string; folio: number; student_id: string | null; customer_name: string | null; sold_at: string; total_cents: number; seller_name: string | null;
   created_by: string; session_id: string | null;
   cancelled_at: string | null; cancel_reason: string | null; note: string | null; cancel_requested_at?: string | null; cancel_request_reason?: string | null;
   cancel_requested_name?: string | null; cancelled_name?: string | null; sold_on?: string }
@@ -114,6 +114,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
   const terminals = useTerminals(co);
   const [note, setNote] = useState(''); const [msg, setMsg] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(false);
   const [receipt, setReceipt] = useState<string | null>(null); const [leaveDebt, setLeaveDebt] = useState(false);
+  const [sendMail, setSendMail] = useState(true);   // mandar el recibo por correo al cobrar; sin palomita queda «pendiente de recibo»
   const [bals, setBals] = useState<Bal[]>([]);
 
   useEffect(() => {
@@ -124,7 +125,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
         const pre = takeNavData('caja.preselect'); const st = pre ? list.find(x => x.id === pre) : null; if (st) setWho(st);   // "Nueva venta" desde la ficha
       });
   }, [co]);
-  const reset = () => { setGot(''); setLeaveDebt(false); setBals([]); setWho(null); setCounter(quick); setCustomer(''); setOwed([]); setSel(new Set()); setCart([]); setOthers([]); setPays([]); setNote(''); setFamily([]); setCredit(0); setNext(false); };
+  const reset = () => { setSendMail(true); setGot(''); setLeaveDebt(false); setBals([]); setWho(null); setCounter(quick); setCustomer(''); setOwed([]); setSel(new Set()); setCart([]); setOthers([]); setPays([]); setNote(''); setFamily([]); setCredit(0); setNext(false); };
 
   const loadOwed = useCallback(async (st: Stu, includeNext: boolean) => {
     setLoading(true); setMsg(null);
@@ -169,6 +170,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
     const { data, error } = await supabase.rpc('register_sale', { p_company: co, p_student: who?.id ?? null, p_customer: counter ? customer : null, p_lines: allLines,
       p_payments: real.map(p => ({ payment_method_id: p.method, amount_cents: toCents(p.amount), reference: payRef(p, terminals) })), p_note: note });
     if (error) { setBusy(false); return setMsg(error.message); }
+    await sendReceiptNow(data as string, !!who && sendMail);
     const err = await attachProofs(co, data as string, real, methods);
     setBusy(false); if (err) setMsg(err);
     if (quick && !who) { setLast({ id: data as string, total }); reset(); const ef = methods.find(m => m.kind === 'efectivo') ?? methods[0]; setPays(ef ? [newLine(ef.id)] : []); return; }
@@ -268,6 +270,8 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
         {quick && !who && <div className="flex items-center gap-2 rounded-lg bg-slate-50 p-2 text-sm"><span>Recibí</span><input className={`${field} w-28`} inputMode="decimal" placeholder="$" value={got} onChange={e => setGot(e.target.value)} />
           {toCents(got) > 0 && <span className={toCents(got) >= total ? 'font-semibold text-green-700' : 'text-red-700'}>{toCents(got) >= total ? `Cambio: ${money(toCents(got) - total)}` : `Faltan ${money(total - toCents(got))}`}</span>}</div>}
         <input className={`${field} w-full`} placeholder="Nota (opcional)" value={note} onChange={e => setNote(e.target.value)} />
+        {who && <label className={`flex items-start gap-2 rounded-lg p-2 text-sm ${sendMail ? 'bg-slate-50' : 'bg-amber-50 text-amber-800'}`}><input type="checkbox" className="mt-1" checked={sendMail} onChange={e => setSendMail(e.target.checked)} />
+          <span>✉ Enviar recibo por correo{!sendMail && <span className="block text-xs">No se mandará: queda como <b>pendiente de recibo</b> y se puede mandar después desde el recibo.</span>}</span></label>}
         <button disabled={busy || !lines.length || (over < 0 && !(who && leaveDebt))} className={`${btn} w-full py-3 text-base`} onClick={charge}>{busy ? 'Cobrando…' : over < 0 && leaveDebt ? `Cobrar ${money(paid)} y dejar ${money(-over)} de adeudo` : `Cobrar ${money(total)}`}</button>
         {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
         <p className="text-xs text-slate-500">Si paga en efectivo y da de más, pon sólo lo que se queda (el total) y entrega el cambio.</p>
@@ -287,6 +291,7 @@ function Installment({ b, methods, credit, who, onDone, onOpen }: { b: Bal; meth
     setBusy(true);
     const { error } = await supabase.rpc('add_payment', { p_sale: b.sale_id, p_method: m, p_amount: toCents(amount), p_reference: payRef(pl, terminals) });
     if (error) { setBusy(false); return setMsg(error.message); }
+    await sendReceiptNow(b.sale_id, true);
     const err = await attachProofs(b.company_id, b.sale_id, [pl], methods, true);
     setBusy(false); if (err) return setMsg(err); setOpen(false); setAmount(''); setLine(newLine('')); onDone();
   }
@@ -425,9 +430,29 @@ function Receipt({ saleId, onNew }: { saleId: string; onNew: () => void }) {
   );
 }
 
+/** Al cobrar o abonar: manda el recibo en ese momento (sin esperar). Si no se quiere mandar, la venta queda «pendiente de recibo».
+ *  Lo que no se haya podido mandar se vuelve a intentar al cerrar la caja. */
+async function sendReceiptNow(saleId: string, send: boolean) {
+  if (!send) { await supabase.rpc('set_receipt_hold', { p_sale: saleId, p_hold: true }); return; }
+  supabase.functions.invoke('send-receipts', { body: { sale_id: saleId, only_new: true } }).catch(() => { /* se reintenta al cerrar caja */ });
+}
+
+function HeldReceipts({ co, onOpen }: { co: string; onOpen: (id: string) => void }) {
+  const [rows, setRows] = useState<{ id: string; folio: number; sold_on: string; total_cents: number }[]>([]);
+  useEffect(() => { supabase.from('sales').select('id,folio,sold_on,total_cents').eq('company_id', co).eq('receipt_hold', true).is('cancelled_at', null).order('sold_on', { ascending: false }).limit(50).then(r => setRows(r.data ?? [])); }, [co]);
+  if (!rows.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 print:hidden">
+      <span>📭 <b>{rows.length}</b> recibo(s) pendientes de recibo (no se mandaron por correo):</span>
+      {rows.map(r => <button key={r.id} className="rounded-full bg-white px-2 py-0.5 text-xs underline" onClick={() => onOpen(r.id)}>F {r.folio} · {r.sold_on.slice(5)} · {money(r.total_cents)}</button>)}
+    </div>
+  );
+}
+
 function EmailStatus({ saleId }: { saleId: string }) {
   const [rows, setRows] = useState<{ to_email: string | null; status: string; error: string | null; created_at: string }[]>([]); const [n, setN] = useState(0);
-  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null); const [to, setTo] = useState('');
+  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null); const [to, setTo] = useState(''); const [hold, setHold] = useState(false);
+  useEffect(() => { supabase.from('sales').select('receipt_hold').eq('id', saleId).single().then(r => setHold(!!(r.data as { receipt_hold?: boolean } | null)?.receipt_hold)); }, [saleId, n]);
   useEffect(() => { supabase.from('receipt_emails').select('to_email,status,error,created_at').eq('sale_id', saleId).order('created_at', { ascending: false }).limit(5).then(r => setRows(r.data ?? [])); }, [saleId, n]);
   async function send() {
     setBusy(true); setMsg(null);
@@ -438,8 +463,11 @@ function EmailStatus({ saleId }: { saleId: string }) {
     setN(x => x + 1);
   }
   const last = rows[0];
+  async function toggleHold(v: boolean) { const { error } = await supabase.rpc('set_receipt_hold', { p_sale: saleId, p_hold: v }); if (error) setMsg(error.message); else setN(x => x + 1); }
   return (
     <div className="space-y-1 rounded-lg bg-slate-50 p-2 text-xs print:hidden">
+      {hold && <p className="font-semibold text-amber-700">📭 Pendiente de recibo: no se manda solo. Mándalo con el botón cuando quieras. <button className="font-normal underline" onClick={() => toggleHold(false)}>Quitar pendiente (se manda al cerrar caja)</button></p>}
+      {!hold && !rows.some(r => r.status === 'enviado') && <button className="text-slate-500 underline" onClick={() => toggleHold(true)}>No mandar este recibo (dejar pendiente de recibo)</button>}
       {last && <p className={last.status === 'enviado' ? 'text-green-700' : last.status === 'error' ? 'text-red-700' : 'text-slate-500'}>
         {last.status === 'enviado' ? `✉ Enviado a ${last.to_email}` : last.status === 'error' ? `✉ No se pudo enviar a ${last.to_email}: ${last.error}` : '✉ No se envió: la alumna no tiene correo'} · {new Date(last.created_at).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>}
       <div className="flex gap-1"><input className="flex-1 rounded border px-2 py-1" type="email" placeholder="Otro correo (opcional)" value={to} onChange={e => setTo(e.target.value)} />
@@ -518,6 +546,7 @@ function Today({ co, methods }: { co: string; methods: Method[] }) {
         <span className="text-lg font-semibold">Entró {money(dayPays.reduce((n, p) => n + Number(p.amount_cents), 0))}</span>
         <span className="text-sm text-slate-500">{soldToday.length} recibos{abonos ? ` · abonos a recibos anteriores ${money(abonos)}` : ''}{pendingToday > 0 ? ` · quedó a deber ${money(pendingToday)}` : ''}</span>
         <button className="ml-auto rounded-lg border px-3 py-2 text-sm print:hidden" onClick={() => window.print()}>Imprimir corte</button></div>
+      <HeldReceipts co={co} onOpen={setOpen} />
       {(missing > 0 || toVerify > 0 || cutsMissing > 0) && <div className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-red-200 bg-red-50 p-3 text-sm text-red-800">
         {missing > 0 && <span>📎 <b>{missing}</b> pagos con tarjeta o transferencia sin comprobante</span>}
         {toVerify > 0 && <span>🏦 <b>{toVerify}</b> transferencias por verificar</span>}
@@ -556,7 +585,8 @@ function Today({ co, methods }: { co: string; methods: Method[] }) {
           <tbody>{sales.map(s => <tr key={s.id} className={`border-t ${s.cancelled_at ? 'text-slate-400 line-through' : ''}`}>
             <td className="px-3 py-1.5"><button className="text-brand" onClick={() => setOpen(s.id)}>F {s.folio}</button></td>
             <td className="px-3 py-1.5">{new Date(s.sold_at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</td>
-            <td className="px-3 py-1.5">{s.student_id ? <PersonLink kind="student" id={s.student_id}>{names[s.student_id] ?? '…'}</PersonLink> : s.customer_name ?? 'Mostrador'}</td>
+            <td className="px-3 py-1.5">{s.student_id ? <PersonLink kind="student" id={s.student_id}>{names[s.student_id] ?? '…'}</PersonLink> : s.customer_name ?? 'Mostrador'}
+              {s.receipt_hold && !s.cancelled_at && <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800" title="No se mandó por correo; se manda desde el recibo">📭 pendiente de recibo</span>}</td>
             <td className="px-3 py-1.5 text-xs">{lines.filter(l => l.sale_id === s.id).map(l => l.description).join(' · ')}{s.cancelled_at && <span className="block no-underline">Cancelada: {s.cancel_reason}</span>}</td>
             <td className="px-3 py-1.5 text-xs">{pays.filter(p => p.sale_id === s.id && (p.paid_on ?? date) === date).map(p => `${methods.find(m => m.id === p.payment_method_id)?.name} ${money(p.amount_cents)}`).join(', ')}</td>
             <td className="px-3 py-1.5 text-right">{money(s.total_cents)}{(() => { const pd = pays.filter(p => p.sale_id === s.id).reduce((n, p) => n + Number(p.amount_cents), 0); return pd < s.total_cents && !s.cancelled_at ? <span className="block text-xs text-red-700">debe {money(s.total_cents - pd)}</span> : null; })()}

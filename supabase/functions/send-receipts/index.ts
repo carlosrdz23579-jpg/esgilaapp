@@ -1,6 +1,7 @@
 // send-receipts — manda por correo los recibos de pago a los papás, desde Gmail.
-//   POST { session_id }            → todos los pagos de esa caja que no se hayan mandado (se llama al cerrar caja)
-//   POST { sale_id, to? }          → reenviar un recibo (opcional a otro correo)
+//   POST { sale_id, only_new: true } → al cobrar o abonar: los pagos de esa venta que no se hayan mandado (si no está como pendiente de recibo)
+//   POST { session_id }            → al cerrar caja: lo que falte de esa caja (sin las ventas marcadas como pendiente de recibo)
+//   POST { sale_id, to? }          → a mano desde el recibo: lo manda aunque esté pendiente de recibo o ya se haya mandado
 // Secretos (supabase secrets set …): GMAIL_USER, GMAIL_APP_PASSWORD (contraseña de aplicación de Google, no la normal).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { SMTPClient } from 'https://deno.land/x/denomailer@1.6.0/mod.ts';
@@ -19,7 +20,8 @@ Deno.serve(async req => {
   const asUser = createClient(url, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } } });
   const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const { data: u } = await asUser.auth.getUser(); if (!u?.user) return json({ error: 'Sin sesión' }, 401);
-  const body = await req.json().catch(() => ({})) as { session_id?: string; sale_id?: string; to?: string };
+  const body = await req.json().catch(() => ({})) as { session_id?: string; sale_id?: string; to?: string; only_new?: boolean };
+  const manual = !!body.sale_id && !body.only_new;   // a mano: fuerza el envío
 
   // pagos a mandar
   let payQ;
@@ -35,10 +37,10 @@ Deno.serve(async req => {
 
   const saleIds = [...new Set(pays.map(p => p.sale_id))];
   const [{ data: sales }, { data: lines }, { data: methods }, { data: done }] = await Promise.all([
-    admin.from('sales').select('id,company_id,folio,student_id,customer_name,sold_at,total_cents,seller_name,cancelled_at').in('id', saleIds),
+    admin.from('sales').select('id,company_id,folio,student_id,customer_name,sold_at,total_cents,seller_name,cancelled_at,receipt_hold').in('id', saleIds),
     admin.from('sale_lines').select('sale_id,description,amount_cents').in('sale_id', saleIds),
     admin.from('payment_methods').select('id,name'),
-    body.sale_id ? Promise.resolve({ data: [] }) : admin.from('receipt_emails').select('payment_id').in('sale_id', saleIds).eq('status', 'enviado'),
+    manual ? Promise.resolve({ data: [] }) : admin.from('receipt_emails').select('payment_id').in('sale_id', saleIds).eq('status', 'enviado'),
   ]);
   const sent = new Set((done ?? []).map((x: { payment_id: string }) => x.payment_id));
   const stuIds = [...new Set((sales ?? []).map(s => s.student_id).filter(Boolean))];
@@ -54,8 +56,9 @@ Deno.serve(async req => {
   for (const sale of sales ?? []) {
     if (sale.cancelled_at) continue;
     const co = (companies ?? []).find(c => c.id === sale.company_id);
-    if (!body.sale_id && co && co.email_receipts === false) continue;
-    const ps = pays.filter(p => p.sale_id === sale.id && (body.sale_id || !sent.has(p.id))); if (!ps.length) continue;
+    if (!manual && co && co.email_receipts === false) continue;
+    if (!manual && sale.receipt_hold) continue;   // pendiente de recibo: solo a mano
+    const ps = pays.filter(p => p.sale_id === sale.id && (manual || !sent.has(p.id))); if (!ps.length) continue;
     const st = (students ?? []).find((x: { id: string }) => x.id === sale.student_id) as { full_name: string; email: string | null; guardian_name: string | null } | undefined;
     const to = (body.to || st?.email || '').trim();
     if (!to || !to.includes('@')) { nSkip++; for (const p of ps) log.push({ company_id: sale.company_id, sale_id: sale.id, payment_id: p.id, status: 'sin_correo', sent_by: u.user.id }); continue; }
@@ -73,6 +76,7 @@ Deno.serve(async req => {
     try {
       await smtp.send({ from: `${co?.trade_name ?? 'ESGILA'} <${GMAIL_USER}>`, to, subject: `Recibo F ${sale.folio} · ${co?.trade_name ?? 'ESGILA'}`, html, content: 'auto' });
       nSent++; for (const p of ps) log.push({ company_id: sale.company_id, sale_id: sale.id, payment_id: p.id, to_email: to, status: 'enviado', sent_by: u.user.id });
+      if (sale.receipt_hold) await admin.from('sales').update({ receipt_hold: false }).eq('id', sale.id);   // ya se mandó: deja de estar pendiente
     } catch (e) {
       const m = (e as Error).message; errors.push(`F ${sale.folio}: ${m}`);
       for (const p of ps) log.push({ company_id: sale.company_id, sale_id: sale.id, payment_id: p.id, to_email: to, status: 'error', error: m, sent_by: u.user.id });

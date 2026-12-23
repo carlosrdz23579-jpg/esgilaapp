@@ -2,8 +2,13 @@
 
 La app manda el recibo de cada pago al correo de la alumna (campo **Correo** de su ficha):
 
-- **Automático al cerrar la caja.** Se mandan todos los pagos de esa caja que no se hayan mandado antes.
-- **A mano** desde cualquier recibo, con el botón **✉ Enviar por correo**. También se puede escribir otro correo.
+- **Al momento de cobrar o abonar.** Al cobrar hay una casilla **✉ Enviar recibo por correo**, que viene palomeada.
+- **Al cerrar la caja** se manda lo que no se haya podido mandar en el momento, por ejemplo por falta de internet o un error.
+- **Si quitas la palomita**, la venta queda como **📭 pendiente de recibo**:
+  - no se manda sola, ni al cerrar la caja;
+  - aparece en Caja → Hoy y en Pendientes y tareas;
+  - se manda cuando quieras desde el recibo, con **✉ Enviar por correo**, y deja de estar pendiente.
+- **Desde cualquier recibo** se puede mandar o reenviar, también a otro correo. Desde el recibo también se puede marcar uno como «No mandar este recibo».
 
 Cada envío queda registrado: a quién, cuándo y si falló. Así no se manda dos veces el mismo pago.
 
