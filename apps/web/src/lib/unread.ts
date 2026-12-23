@@ -9,20 +9,22 @@ export const refreshUnread = () => window.dispatchEvent(new Event('esgila:unread
 
 export function useUnread(enabled = true) {
   const { prefs, set } = usePrefs(); const { user } = useAuth();
-  const [chats, setChats] = useState(0); const [anuncios, setAnuncios] = useState(0); const [calendario, setCal] = useState(0);
+  const [chats, setChats] = useState(0); const [anuncios, setAnuncios] = useState(0); const [calendario, setCal] = useState(0); const [tareas, setTareas] = useState(0);
   const seenCal = prefs.seen?.calendario;
   useEffect(() => { if (enabled && user && !seenCal) set({ seen: { ...(prefs.seen ?? {}), calendario: new Date().toISOString() } }); }, [enabled, user, seenCal]); // eslint-disable-line react-hooks/exhaustive-deps
   const load = useCallback(async () => {
     if (!enabled || !user) return;
     const since = seenCal ?? new Date().toISOString();
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' });
-    const [c, a, r, ev] = await Promise.all([
+    const [c, a, r, ev, tk] = await Promise.all([
       supabase.rpc('chat_inbox'),
       supabase.from('announcements').select('id,ends_on').is('cancelled_at', null).order('created_at', { ascending: false }).limit(100),
       supabase.from('announcement_reads').select('announcement_id').eq('user_id', user.id).limit(1000),
       supabase.from('calendar_events').select('id', { count: 'exact', head: true }).neq('created_by', user.id).gte('date', addDays(today, -1))
         .or(`created_at.gt."${since}",cancelled_at.gt."${since}"`),
+      supabase.from('tasks').select('id', { count: 'exact', head: true }).eq('assigned_to', user.id).is('done_at', null).is('cancelled_at', null),
     ]);
+    setTareas(tk.count ?? 0);
     setChats(((c.data ?? []) as { unread: number }[]).reduce((s, x) => s + (x.unread || 0), 0));
     const read = new Set(((r.data ?? []) as { announcement_id: string }[]).map(x => x.announcement_id));
     setAnuncios(((a.data ?? []) as { id: string; ends_on: string | null }[]).filter(x => (!x.ends_on || x.ends_on >= today) && !read.has(x.id)).length);
@@ -37,6 +39,6 @@ export function useUnread(enabled = true) {
     return () => { clearInterval(t); window.removeEventListener('esgila:unread', h); supabase.removeChannel(ch); };
   }, [load]);
   const markSeen = useCallback((k: string) => set({ seen: { ...(prefs.seen ?? {}), [k]: new Date().toISOString() } }), [prefs.seen, set]);
-  return { chats, anuncios, calendario, markSeen };
+  return { chats, anuncios, calendario, tareas, markSeen };
 }
 const addDays = (s: string, n: number) => new Date(new Date(`${s}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);

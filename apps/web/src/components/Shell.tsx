@@ -27,6 +27,7 @@ import { StudentCardById } from './Students';
 import { EmployeeCardById } from './Employees';
 import { onOpenPerson, type PersonKind } from '../lib/person';
 import Feedback from './Feedback';
+import Tasks from './Tasks';
 import Settings from './Settings';
 import ProfilePanel, { Avatar } from './ProfilePanel';
 import { Icon, type IconName } from './icons';
@@ -43,7 +44,8 @@ const one = (key: string, label: string, visible: (a: A) => boolean, el: Sec['el
 export const MODULES: Mod[] = [
   { key: 'inicio', label: 'Inicio', icon: 'home', group: 'General', keywords: 'pendientes resumen tablero', sections: one('inicio', 'Inicio', ALWAYS, ({ nav }) => <Home modules={nav} />) },
   { key: 'calendario', label: 'Calendario', icon: 'calendar', group: 'General', keywords: 'eventos coaches horarios calentamiento planeaciones', sections: one('calendario', 'Calendario', ALWAYS, () => <CoachCalendar />) },
-  { key: 'comunicacion', label: 'Comunicación', icon: 'chat', group: 'General', keywords: 'mensajes avisos', sections: [
+  { key: 'comunicacion', label: 'Comunicación', icon: 'chat', group: 'General', keywords: 'mensajes avisos pendientes tareas autorizar', sections: [
+    { key: 'pendientes', label: 'Pendientes y tareas', visible: ALWAYS, el: () => <Tasks /> },
     { key: 'anuncios', label: 'Anuncios', visible: ALWAYS, el: () => <Announcements /> },
     { key: 'chats', label: 'Chats', visible: ALWAYS, el: () => <Chats /> },
     { key: 'quejas', label: 'Buzón de papás', visible: ALWAYS, el: () => <Feedback /> }] },
@@ -118,9 +120,9 @@ export default function Shell() {
   useEffect(() => onOpenPerson((kind, id) => setPerson({ kind, id })), []);
   const all = MODULES.map(m => ({ ...m, sections: m.sections.filter(s => s.visible(auth)) })).filter(m => m.sections.length);
   const unread = useUnread(auth.user?.status === 'active');
-  const secBadge = (k: string) => k === 'chats' ? unread.chats : k === 'anuncios' ? unread.anuncios : 0;
-  const badge = (k: string) => k === 'comunicacion' ? unread.chats + unread.anuncios : k === 'calendario' ? unread.calendario : 0;
-  const total = unread.chats + unread.anuncios + unread.calendario;
+  const secBadge = (k: string) => k === 'chats' ? unread.chats : k === 'anuncios' ? unread.anuncios : k === 'pendientes' ? unread.tareas : 0;
+  const badge = (k: string) => k === 'comunicacion' ? unread.chats + unread.anuncios + unread.tareas : k === 'calendario' ? unread.calendario : 0;
+  const total = unread.chats + unread.anuncios + unread.calendario + unread.tareas;
   useEffect(() => {
     document.title = total ? `(${total}) ESGILA` : 'ESGILA';
     const n = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
