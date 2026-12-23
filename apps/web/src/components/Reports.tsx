@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useCached, refreshReports, reportsLoadedAt } from '../lib/useCached';
 import { PersonLink } from '../lib/person';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
@@ -28,17 +29,32 @@ const subIn = (x: Sub, m: string) => x.start_month <= m && (!x.end_month || x.en
 
 export default function Reports() {
   const { companies, companyId } = useAuth();
-  const [co, setCo] = usePersisted('reportes.sucursal', companyId !== 'all' ? companyId : 'all');
+  const [sel, setSel] = usePersisted<string[]>('reportes.empresas', companyId !== 'all' ? [companyId] : []);
   const [tab, setTab] = usePersisted('reportes.tab', 'resumen');
-  const [month, setMonth] = useState(todayMx().slice(0, 7));
-  const ids = useMemo(() => (co === 'all' ? companies.map(c => c.id) : [co]), [co, companies]);
+  const [month, setMonth] = usePersisted('reportes.mes', todayMx().slice(0, 7));
+  const [open, setOpen] = useState(false); const [, force] = useState(0);
+  // Sin selección = todas las que puedes ver
+  const ids = useMemo(() => { const valid = sel.filter(id => companies.some(c => c.id === id)); return (valid.length ? valid : companies.map(c => c.id)).sort(); }, [sel, companies]);
+  const label = ids.length === companies.length ? 'Todas las empresas' : ids.map(id => companies.find(c => c.id === id)?.trade_name ?? '').join(' + ');
+  const toggle = (id: string) => setSel(ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]);
+  const at = reportsLoadedAt();
+  useEffect(() => { const h = () => force(n => n + 1); window.addEventListener('esgila:reports-refresh', h); const t = window.setInterval(h, 30000); return () => { window.removeEventListener('esgila:reports-refresh', h); clearInterval(t); }; }, []);
   const tabs: [string, string][] = [['junta', 'Junta mensual'], ['resumen', 'Resumen'], ['alumnas', 'Altas y bajas'], ['planes', 'Planes'], ['grupos', 'Ocupación de grupos'], ['asistencia', 'Asistencia'], ['prospectos', 'Prospectos']];
   return (
     <div className="space-y-4">
       <ModuleTabs id="reportes" tabs={tabs} value={tab} onChange={setTab} right={<>
         <input type="month" className={field} value={month} onChange={e => setMonth(e.target.value)} />
-        <select className={field} value={co} onChange={e => setCo(e.target.value)}>
-          {companies.length > 1 && <option value="all">Ambas sucursales</option>}{companies.map(c => <option key={c.id} value={c.id}>{c.trade_name}</option>)}</select></>} />
+        <div className="relative">
+          <button className={`${field} max-w-[16rem] truncate text-left`} onClick={() => setOpen(!open)} title={label}>🏢 {label} ▾</button>
+          {open && <div className="absolute right-0 z-30 mt-1 w-64 space-y-1 rounded-xl border bg-white p-2 shadow-lg">
+            <p className="px-1 text-[11px] text-slate-500">Elige qué empresas entran en el reporte</p>
+            {companies.map(c => <label key={c.id} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-slate-50">
+              <input type="checkbox" checked={ids.includes(c.id)} disabled={ids.length === 1 && ids.includes(c.id)} onChange={() => toggle(c.id)} />{c.trade_name}</label>)}
+            <div className="flex gap-2 border-t pt-1 text-xs"><button className="text-brand" onClick={() => setSel([])}>Todas</button><button className="ml-auto text-slate-500" onClick={() => setOpen(false)}>Listo</button></div>
+          </div>}
+        </div>
+        <button className={`${field} whitespace-nowrap`} onClick={refreshReports} title="Vuelve a cargar los datos del reporte">🔄 Actualizar</button></>} />
+      {at > 0 && <p className="-mt-2 text-right text-[11px] text-slate-400">Datos cargados a las {new Date(at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })} · se quedan así hasta que toques «Actualizar»</p>}
       {ids.length > 0 && <Body tab={tab} ids={ids} month={month} names={Object.fromEntries(companies.map(c => [c.id, c.trade_name]))} />}
     </div>
   );
@@ -46,31 +62,24 @@ export default function Reports() {
 
 interface Data { stu: Stu[]; subs: Sub[]; plans: Plan[]; lines: Line[] }
 function Body({ tab, ids, month, names }: { tab: string; ids: string[]; month: string; names: Record<string, string> }) {
-  const [d, setD] = useState<Data | null>(null); const [err, setErr] = useState<string | null>(null);
-  const key = ids.join(',');
-  useEffect(() => {
-    setD(null); setErr(null);
+  const { data: d, err } = useCached<Data>(`base|${ids.join(',')}|${month}`, async () => {
     const from6 = `${addM(month, -5)}-01`, to = `${month}-01`;
-    (async () => {
-      // Se pagina porque PostgREST entrega máximo 1000 filas por consulta.
-      async function all<T>(q: () => any): Promise<T[]> {   // eslint-disable-line @typescript-eslint/no-explicit-any
-        const out: T[] = [];
-        for (let p = 0; ; p++) { const r = await q().range(p * 1000, p * 1000 + 999); if (r.error) throw r.error; out.push(...(r.data as T[])); if ((r.data as T[]).length < 1000) break; }
-        return out;
-      }
-      try {
-        const [stu, subs, plans, lines] = await Promise.all([
-          all<Stu>(() => supabase.from('students').select('id,company_id,full_name,kind,created_at,enrolled_on,became_student_on,withdrawn_on,withdrawal_reason,family_id').in('company_id', ids).order('id')),
-          all<Sub>(() => supabase.from('subscriptions').select('id,company_id,plan_id,student_id,family_id,start_month,end_month').in('company_id', ids).is('cancelled_at', null).lte('start_month', to).or(`end_month.is.null,end_month.gte.${from6}`).order('id')),
-          all<Plan>(() => supabase.from('plans').select('id,discipline,name,hours_per_week').in('company_id', ids).order('id')),
-          all<Line>(() => supabase.from('sale_lines').select('subscription_id,month,kind,amount_cents,student_id,sales!inner(company_id,cancelled_at)').in('sales.company_id', ids).is('sales.cancelled_at', null)
-            .in('kind', ['mensualidad', 'cambio_plan']).gte('month', from6).lte('month', to).order('id')),
-        ]);
-        const pre = await all<{ subscription_id: string; month: string; amount_cents: number }>(() => supabase.from('plan_prepaid_months').select('subscription_id,month,amount_cents').in('company_id', ids).gte('month', from6).lte('month', to).order('prepayment_id'));
-        setD({ stu, subs, plans, lines: [...lines, ...pre.map(p => ({ subscription_id: p.subscription_id, month: p.month, kind: 'mensualidad', amount_cents: p.amount_cents, student_id: null }))] });
-      } catch (e) { setErr((e as Error).message); }
-    })();
-  }, [key, month]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Se pagina porque PostgREST entrega máximo 1000 filas por consulta.
+    async function all<T>(q: () => any): Promise<T[]> {   // eslint-disable-line @typescript-eslint/no-explicit-any
+      const out: T[] = [];
+      for (let p = 0; ; p++) { const r = await q().range(p * 1000, p * 1000 + 999); if (r.error) throw r.error; out.push(...(r.data as T[])); if ((r.data as T[]).length < 1000) break; }
+      return out;
+    }
+      const [stu, subs, plans, lines] = await Promise.all([
+        all<Stu>(() => supabase.from('students').select('id,company_id,full_name,kind,created_at,enrolled_on,became_student_on,withdrawn_on,withdrawal_reason,family_id').in('company_id', ids).order('id')),
+        all<Sub>(() => supabase.from('subscriptions').select('id,company_id,plan_id,student_id,family_id,start_month,end_month').in('company_id', ids).is('cancelled_at', null).lte('start_month', to).or(`end_month.is.null,end_month.gte.${from6}`).order('id')),
+        all<Plan>(() => supabase.from('plans').select('id,discipline,name,hours_per_week').in('company_id', ids).order('id')),
+        all<Line>(() => supabase.from('sale_lines').select('subscription_id,month,kind,amount_cents,student_id,sales!inner(company_id,cancelled_at)').in('sales.company_id', ids).is('sales.cancelled_at', null)
+          .in('kind', ['mensualidad', 'cambio_plan']).gte('month', from6).lte('month', to).order('id')),
+      ]);
+      const pre = await all<{ subscription_id: string; month: string; amount_cents: number }>(() => supabase.from('plan_prepaid_months').select('subscription_id,month,amount_cents').in('company_id', ids).gte('month', from6).lte('month', to).order('prepayment_id'));
+      return { stu, subs, plans, lines: [...lines, ...pre.map(p => ({ subscription_id: p.subscription_id, month: p.month, kind: 'mensualidad', amount_cents: p.amount_cents, student_id: null }))] };
+  });
   if (err) return <p className="rounded bg-red-50 p-2 text-sm text-red-700">{err}</p>;
   if (!d) return <p className="text-sm text-slate-400">Calculando…</p>;
   if (tab === 'junta') return <Meeting d={d} ids={ids} month={month} names={names} />;
@@ -190,16 +199,12 @@ function Plans({ d, month, names, multi }: { d: Data; month: string; names: Reco
 
 function Groups({ ids, month, names }: { ids: string[]; month: string; names: Record<string, string> }) {
   interface G { id: string; company_id: string; activity: string; start_time: string; end_time: string; capacity: number | null; discipline: string | null }
-  const [rows, setRows] = useState<{ g: G; load: Record<number, number> }[] | null>(null);
-  useEffect(() => {
-    setRows(null);
-    (async () => {
-      const r = await supabase.from('class_groups').select('id,company_id,activity,start_time,end_time,capacity,discipline').in('company_id', ids).eq('is_active', true).order('activity').order('start_time');
+  const { data: rows } = useCached<{ g: G; load: Record<number, number> }[]>(`grupos|${ids.join(',')}|${month}`, async () => {
+      const r = await supabase.from('class_groups').select('id,company_id,activity,start_time,end_time,capacity,discipline').in('company_id', ids).eq('is_active', true).is('deleted_at', null).order('activity').order('start_time');
       const gs = (r.data as G[]) ?? [];
       const loads = await Promise.all(gs.map(g => supabase.rpc('group_load', { p_class: g.id, p_month: `${month}-01` })));
-      setRows(gs.map((g, i) => ({ g, load: Object.fromEntries(((loads[i].data ?? []) as { weekday: number; taken: number }[]).map(x => [x.weekday, x.taken])) })));
-    })();
-  }, [ids.join(','), month]); // eslint-disable-line react-hooks/exhaustive-deps
+      return gs.map((g, i) => ({ g, load: Object.fromEntries(((loads[i].data ?? []) as { weekday: number; taken: number }[]).map(x => [x.weekday, x.taken])) }));
+  });
   if (!rows) return <p className="text-sm text-slate-400">Calculando…</p>;
   const days = [1, 2, 3, 4, 5, 6];
   const cell = (n: number | undefined, cap: number | null) => {
@@ -228,10 +233,7 @@ function Groups({ ids, month, names }: { ids: string[]; month: string; names: Re
 
 function Attendance({ ids, month }: { ids: string[]; month: string }) {
   interface A { student_id: string; class_id: string; date: string; arrival: string | null; extra: boolean; annulled: boolean }
-  const [d, setD] = useState<{ att: A[]; cls: Record<string, string>; stu: Record<string, string> } | null>(null);
-  useEffect(() => {
-    setD(null);
-    (async () => {
+  const { data: d } = useCached<{ att: A[]; cls: Record<string, string>; stu: Record<string, string> }>(`asistencia|${ids.join(',')}|${month}`, async () => {
       const out: A[] = [];
       for (let p = 0; ; p++) {
         const r = await supabase.from('student_attendance_latest').select('student_id,class_id,date,arrival,extra,annulled').in('company_id', ids).gte('date', `${month}-01`).lte('date', lastDay(month)).order('date').range(p * 1000, p * 1000 + 999);
@@ -239,10 +241,9 @@ function Attendance({ ids, month }: { ids: string[]; month: string }) {
       }
       const [c, s] = await Promise.all([supabase.from('class_groups').select('id,activity,start_time').in('company_id', ids),
         supabase.from('students').select('id,full_name').in('id', [...new Set(out.map(a => a.student_id))].slice(0, 900))]);
-      setD({ att: out.filter(a => !a.annulled), cls: Object.fromEntries(((c.data ?? []) as { id: string; activity: string; start_time: string }[]).map(x => [x.id, `${x.activity} ${x.start_time}`])),
-        stu: Object.fromEntries(((s.data ?? []) as { id: string; full_name: string }[]).map(x => [x.id, x.full_name])) });
-    })();
-  }, [ids.join(','), month]); // eslint-disable-line react-hooks/exhaustive-deps
+      return { att: out.filter(a => !a.annulled), cls: Object.fromEntries(((c.data ?? []) as { id: string; activity: string; start_time: string }[]).map(x => [x.id, `${x.activity} ${x.start_time}`])),
+        stu: Object.fromEntries(((s.data ?? []) as { id: string; full_name: string }[]).map(x => [x.id, x.full_name])) };
+  });
   if (!d) return <p className="text-sm text-slate-400">Calculando…</p>;
   const came = d.att.filter(a => a.arrival), missed = d.att.filter(a => !a.arrival);
   const byClass = new Map<string, { c: number; t: number }>(); for (const a of d.att.filter(a => !a.extra)) { const x = byClass.get(a.class_id) ?? { c: 0, t: 0 }; x.t++; if (a.arrival) x.c++; byClass.set(a.class_id, x); }
@@ -270,12 +271,11 @@ function Attendance({ ids, month }: { ids: string[]; month: string }) {
 
 function Prospects({ ids, month }: { ids: string[]; month: string }) {
   interface T { id: string; student_id: string; date: string; attended: boolean | null; students: { full_name: string; kind: string; became_student_on: string | null; source: string | null } }
-  const [rows, setRows] = useState<T[] | null>(null);
-  useEffect(() => {
-    setRows(null);
-    supabase.from('trial_classes').select('id,student_id,date,attended,students!inner(full_name,kind,became_student_on,source)').in('company_id', ids).is('cancelled_at', null)
-      .gte('date', `${month}-01`).lte('date', lastDay(month)).order('date').then(r => setRows((r.data as unknown as T[]) ?? []));
-  }, [ids.join(','), month]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { data: rows } = useCached<T[]>(`prospectos|${ids.join(',')}|${month}`, async () => {
+    const r = await supabase.from('trial_classes').select('id,student_id,date,attended,students!inner(full_name,kind,became_student_on,source)').in('company_id', ids).is('cancelled_at', null)
+      .gte('date', `${month}-01`).lte('date', lastDay(month)).order('date');
+    return (r.data as unknown as T[]) ?? [];
+  });
   if (!rows) return <p className="text-sm text-slate-400">Calculando…</p>;
   const went = rows.filter(r => r.attended), signed = rows.filter(r => r.students.kind === 'alumna');
   const src = new Map<string, number>(); for (const r of rows) src.set(r.students.source || 'Sin dato', (src.get(r.students.source || 'Sin dato') ?? 0) + 1);
@@ -338,8 +338,7 @@ async function loadFin(ids: string[], ym: string): Promise<Fin> {
     events, attPct: a.length ? a.filter(x => x.arrival).length / a.length : null };
 }
 function Meeting({ d, ids, month, names }: { d: Data; ids: string[]; month: string; names: Record<string, string> }) {
-  const [f, setF] = useState<[Fin, Fin] | null>(null); const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { setF(null); Promise.all([loadFin(ids, month), loadFin(ids, addM(month, -1))]).then(setF).catch(e => setErr((e as Error).message)); }, [ids.join(','), month]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { data: f, err } = useCached<[Fin, Fin]>(`junta|${ids.join(',')}|${month}`, () => Promise.all([loadFin(ids, month), loadFin(ids, addM(month, -1))]));
   if (err) return <p className="rounded bg-red-50 p-2 text-sm text-red-700">{err}</p>;
   if (!f) return <p className="text-sm text-slate-400">Armando el reporte…</p>;
   const [c, p] = f; const m = monthStats(d, month), pm = monthStats(d, addM(month, -1));

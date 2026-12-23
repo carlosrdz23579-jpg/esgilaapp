@@ -356,18 +356,8 @@ function LineDetail({ line, employeeView }: { line: Line; employeeView?: boolean
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <div>
-        <table className="w-full text-xs">
-          <thead><tr className="bg-slate-200 text-slate-700"><th className="px-2 py-1.5 text-left">Día</th><th className="px-2 py-1.5 text-right">Horas</th><th className="px-2 py-1.5 text-left">Faltas</th></tr></thead>
-          <tbody>
-            {days.length === 0 && <tr><td colSpan={3} className="px-2 py-2 text-slate-400">Recalcula para ver el desglose por día.</td></tr>}
-            {days.map(x => (
-              <tr key={x.date} className="border-t bg-white">
-                <td className="px-2 py-1">{fdate(x.date)}</td>
-                <td className="px-2 py-1 text-right">{(x.minutes / 60).toFixed(2)}</td>
-                <td className={`px-2 py-1 ${x.status === 'Falta' ? 'text-red-700' : x.status === 'Tarde' ? 'text-amber-700' : x.status === 'Proyectado' ? 'text-blue-700' : 'text-slate-500'}`}>{x.status || '—'}{x.warmupInactive && <span className="ml-1 text-amber-700">· sin calentamiento</span>}</td>
-              </tr>))}
-          </tbody>
-        </table>
+        {days.length === 0 ? <p className="text-xs text-slate-400">Recalcula para ver el desglose por día.</p>
+          : <PayCalendar line={line} start={days[0].date} end={days[days.length - 1].date} />}
         {d.concepts.length > 0 && <div className="mt-2 text-xs text-slate-600">{d.concepts.map(c => <p key={c.key}>{c.label}: {formatMXN(c.amount)} <span className="text-slate-400">({c.detail})</span></p>)}</div>}
       </div>
       <table className="w-full self-start text-sm">
@@ -444,8 +434,7 @@ function MyPayroll() {
               <b>Pago del {fdate(it.line.pay_date)}</b><span className="text-xs text-slate-500">trabajo del {fdate(it.run.period_start)} al {fdate(it.run.period_end)}</span>
               <span className="ml-auto text-lg font-semibold">{formatMXN(it.line.net_cents)}</span>
             </div>
-            <PayCalendar line={it.line} start={it.run.period_start} end={it.run.period_end} />
-            <details className="rounded-lg border border-slate-100 p-2"><summary className="cursor-pointer text-sm font-medium">Ver el desglose del pago</summary><LineDetail line={it.line} employeeView /></details>
+            <LineDetail line={it.line} employeeView />
             <div className="flex flex-wrap items-center gap-2 text-sm">
               {it.run.status === 'autorizada' ? <span className="text-green-700">Autorizada</span>
                 : it.conf ? <span className={it.conf.decision === 'confirmada' ? 'text-green-700' : 'text-amber-700'}>{it.conf.decision === 'confirmada' ? '✓ La confirmaste' : `Dejaste una observación: ${it.conf.comment}`}</span>
@@ -488,6 +477,7 @@ function PayCalendar({ line, start, end }: { line: Line; start: string; end: str
                   <span className="block text-left text-[10px]">{i + 1}</span>
                   {inP && d && d.minutes > 0 && <span className="block text-xs font-semibold">{hrs(d.minutes)}</span>}
                   {inP && d?.status && <span className="block text-[9px]">{d.status}</span>}
+                  {inP && d?.warmupInactive && <span className="block text-[9px] text-amber-700">sin calent.</span>}
                   {pay && <span className="absolute right-0.5 top-0.5 text-[10px]" title="Día de pago">💵</span>}
                 </div>; })}
             </div></div>; })}
