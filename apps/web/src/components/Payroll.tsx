@@ -444,19 +444,58 @@ function MyPayroll() {
               <b>Pago del {fdate(it.line.pay_date)}</b><span className="text-xs text-slate-500">trabajo del {fdate(it.run.period_start)} al {fdate(it.run.period_end)}</span>
               <span className="ml-auto text-lg font-semibold">{formatMXN(it.line.net_cents)}</span>
             </div>
-            <LineDetail line={it.line} employeeView />
+            <PayCalendar line={it.line} start={it.run.period_start} end={it.run.period_end} />
+            <details className="rounded-lg border border-slate-100 p-2"><summary className="cursor-pointer text-sm font-medium">Ver el desglose del pago</summary><LineDetail line={it.line} employeeView /></details>
             <div className="flex flex-wrap items-center gap-2 text-sm">
               {it.run.status === 'autorizada' ? <span className="text-green-700">Autorizada</span>
                 : it.conf ? <span className={it.conf.decision === 'confirmada' ? 'text-green-700' : 'text-amber-700'}>{it.conf.decision === 'confirmada' ? '✓ La confirmaste' : `Dejaste una observación: ${it.conf.comment}`}</span>
                 : <span className="text-slate-500">Pendiente de tu revisión</span>}
-              {open && <span className="ml-auto flex gap-2">
-                <button className={btn} onClick={() => answer(it, 'confirmada')}>Está correcta</button>
-                <button className={btn2} onClick={() => answer(it, 'observacion')}>Algo no está bien</button></span>}
+              {open && <span className="grid w-full gap-2 sm:grid-cols-2">
+                <button className="rounded-2xl bg-green-600 px-5 py-4 text-base font-semibold text-white shadow-sm hover:bg-green-700" onClick={() => answer(it, 'confirmada')}>✓ Mi nómina está correcta</button>
+                <button className="rounded-2xl border-2 border-amber-400 bg-amber-50 px-5 py-4 text-base font-semibold text-amber-900 hover:bg-amber-100" onClick={() => answer(it, 'observacion')}>✋ Algo no está bien</button></span>}
               {it.run.status === 'en_revision' && !open && <span className="ml-auto text-xs text-slate-500">El plazo de revisión terminó (18:00 del día de pago).</span>}
             </div>
           </div>);
       })}
     </section>
+  );
+}
+
+/** Calendario del mes con los días que se pagan en ese periodo y las horas de cada día. */
+const ST_COLOR: Record<string, string> = { '': 'bg-green-50 text-green-800 border-green-200', Tarde: 'bg-amber-50 text-amber-800 border-amber-200', Falta: 'bg-red-50 text-red-700 border-red-200',
+  Justificada: 'bg-sky-50 text-sky-800 border-sky-200', Proyectado: 'bg-slate-50 text-slate-500 border-dashed border-slate-300' };
+function PayCalendar({ line, start, end }: { line: Line; start: string; end: string }) {
+  const days = new Map((line.detail.days ?? []).map(d => [d.date, d]));
+  const months = [...new Set([start.slice(0, 7), end.slice(0, 7)])];
+  const hrs = (m: number) => { const h = Math.floor(m / 60), r = m % 60; return r ? `${h}:${String(r).padStart(2, '0')} h` : `${h} h`; };
+  const worked = (line.detail.days ?? []).filter(d => d.minutes > 0);
+  const total = worked.reduce((n, d) => n + d.minutes, 0);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-3 text-sm"><span>📅 <b>{worked.length}</b> días con horas</span><span>⏱ <b>{hrs(total)}</b> en el periodo</span>
+        {line.detail.faltas > 0 && <span className="text-red-700">{line.detail.faltas} falta(s)</span>}{line.detail.retardos > 0 && <span className="text-amber-700">{line.detail.retardos} retardo(s)</span>}</div>
+      <div className={`grid gap-3 ${months.length > 1 ? 'lg:grid-cols-2' : ''}`}>
+        {months.map(ym => { const first = new Date(`${ym}-01T12:00:00Z`); const n = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+          const lead = (first.getUTCDay() + 6) % 7;   // lunes primero
+          return <div key={ym}>
+            <p className="mb-1 text-sm font-semibold first-letter:uppercase">{first.toLocaleDateString('es-MX', { month: 'long', year: 'numeric', timeZone: 'UTC' })}</p>
+            <div className="grid grid-cols-7 gap-1 text-center text-[11px]">
+              {['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((d, i) => <span key={i} className="text-slate-400">{d}</span>)}
+              {Array.from({ length: lead }, (_, i) => <span key={`x${i}`} />)}
+              {Array.from({ length: n }, (_, i) => { const date = `${ym}-${String(i + 1).padStart(2, '0')}`; const d = days.get(date); const inP = date >= start && date <= end; const pay = date === line.pay_date;
+                return <div key={date} title={d ? `${date}: ${d.minutes ? hrs(d.minutes) : 'sin horas'}${d.status ? ` · ${d.status}` : ''}` : date}
+                  className={`relative min-h-[3rem] rounded-lg border p-1 ${!inP ? 'border-transparent text-slate-300' : d && (d.minutes > 0 || d.status) ? ST_COLOR[d.status] ?? ST_COLOR[''] : 'border-slate-100 text-slate-400'} ${pay ? 'ring-2 ring-brand' : ''}`}>
+                  <span className="block text-left text-[10px]">{i + 1}</span>
+                  {inP && d && d.minutes > 0 && <span className="block text-xs font-semibold">{hrs(d.minutes)}</span>}
+                  {inP && d?.status && <span className="block text-[9px]">{d.status}</span>}
+                  {pay && <span className="absolute right-0.5 top-0.5 text-[10px]" title="Día de pago">💵</span>}
+                </div>; })}
+            </div></div>; })}
+      </div>
+      <p className="flex flex-wrap gap-2 text-[11px] text-slate-500"><span className="rounded border border-green-200 bg-green-50 px-1.5">trabajado</span><span className="rounded border border-amber-200 bg-amber-50 px-1.5">tarde</span>
+        <span className="rounded border border-red-200 bg-red-50 px-1.5">falta</span><span className="rounded border border-sky-200 bg-sky-50 px-1.5">justificada</span>
+        <span className="rounded border border-dashed border-slate-300 px-1.5">proyectado (aún sin checador)</span><span>💵 día de pago</span></p>
+    </div>
   );
 }
 
@@ -517,5 +556,36 @@ function LineEditor({ line, period, onCancel, onSave, busy }:
         </div>
       </div>
     </div>
+  );
+}
+
+/** Aviso grande en Inicio cuando el empleado tiene una nómina publicada por revisar. */
+export function PayrollReviewBanner() {
+  const [pending, setPending] = useState<{ net: number; start: string; end: string; pay: string } | null>(null);
+  useEffect(() => {
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser(); if (!user) return;
+      const me = await supabase.from('employees').select('id').eq('user_id', user.id).maybeSingle(); if (!me.data) return;
+      const empId = (me.data as { id: string }).id;
+      const runs = await supabase.from('payroll_runs').select('*').eq('status', 'en_revision').order('nominal_pay_date', { ascending: false }).limit(3);
+      for (const r of (runs.data as Run[]) ?? []) {
+        const l = await supabase.from('payroll_lines').select('pay_date,net_cents').eq('run_id', r.id).eq('version', r.current_version).eq('employee_id', empId).maybeSingle();
+        if (!l.data || new Date() > new Date(`${(l.data as { pay_date: string }).pay_date}T18:00:00-06:00`)) continue;
+        const c = await supabase.from('payroll_confirmations').select('decision').eq('run_id', r.id).eq('employee_id', empId).eq('version', r.current_version).limit(1);
+        if ((c.data ?? []).length) continue;
+        const ln = l.data as { pay_date: string; net_cents: number };
+        setPending({ net: ln.net_cents, start: r.period_start, end: r.period_end, pay: ln.pay_date }); return;
+      }
+    })();
+  }, []);
+  if (!pending) return null;
+  const go = () => { try { localStorage.setItem('esgila:nomina.tab', JSON.stringify('mia')); } catch { /* */ } window.dispatchEvent(new CustomEvent('esgila:go', { detail: 'nomina:nomina' })); };
+  return (
+    <button onClick={go} className="flex w-full flex-wrap items-center gap-4 rounded-2xl bg-gradient-to-r from-green-600 to-emerald-500 p-5 text-left text-white shadow-md transition hover:shadow-lg">
+      <span className="text-4xl">💵</span>
+      <span className="min-w-0 flex-1"><span className="block text-lg font-bold">Tu nómina ya está lista para revisar</span>
+        <span className="block text-sm text-white/90">Trabajo del {fdate(pending.start)} al {fdate(pending.end)} · pago el {fdate(pending.pay)} · tienes hasta las 18:00 de ese día</span></span>
+      <span className="rounded-xl bg-white px-5 py-3 text-base font-bold text-green-700">Revisar mi nómina · {formatMXN(pending.net)}</span>
+    </button>
   );
 }

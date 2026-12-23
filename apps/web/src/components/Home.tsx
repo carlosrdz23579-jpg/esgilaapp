@@ -6,6 +6,7 @@ import { useUnread } from '../lib/unread';
 import { PersonLink } from '../lib/person';
 import { Icon, type IconName } from './icons';
 import type { Ann } from './Announcements';
+import { PayrollReviewBanner } from './Payroll';
 
 // Inicio: lo pendiente de hoy según los permisos de cada quien, anuncios recientes y accesos rápidos.
 const go = (k: string) => window.dispatchEvent(new CustomEvent('esgila:go', { detail: k }));
@@ -115,6 +116,7 @@ export default function Home({ modules }: { modules: { key: string; label: strin
         <p className="text-sm text-slate-500 first-letter:uppercase">{new Date().toLocaleDateString('es-MX', { timeZone: 'America/Mexico_City', weekday: 'long', day: 'numeric', month: 'long' })}</p>
       </div>
 
+      <PayrollReviewBanner />
       {(chats > 0 || anuncios > 0) && <div className="flex flex-wrap gap-2">
         {chats > 0 && <button className="rounded-xl bg-brand px-4 py-2 text-sm text-white" onClick={() => go('chats')}>💬 {chats} mensaje{chats === 1 ? '' : 's'} sin leer</button>}
         {anuncios > 0 && <button className="rounded-xl bg-amber-100 px-4 py-2 text-sm text-amber-900" onClick={() => go('anuncios')}>📢 {anuncios} anuncio{anuncios === 1 ? '' : 's'} nuevo{anuncios === 1 ? '' : 's'}</button>}
