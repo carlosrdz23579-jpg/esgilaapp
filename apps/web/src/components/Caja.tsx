@@ -90,6 +90,8 @@ export default function Caja() {
 function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
   const [students, setStudents] = useState<Stu[]>([]); const [q, setQ] = useState(''); const [who, setWho] = useState<Stu | null>(null);
   const [counter, setCounter] = useState(false); const [customer, setCustomer] = useState('');
+  // Venta rápida (tiendita): botones grandes de productos, el pago se llena solo y al cobrar se queda lista para la siguiente
+  const [quick, setQuick] = usePersisted<boolean>(`caja.rapida.${co}`, false); const [got, setGot] = useState(''); const [last, setLast] = useState<{ id: string; total: number } | null>(null);
   const [rawOwed, setOwed] = useState<OwedItem[]>([]); const [sel, setSel] = useState<Set<string>>(new Set()); const [next, setNext] = useState(false);
   const [partial, setPartial] = useState<Record<string, string>>({}); const [tiers, setTiers] = useState<PartialTier[]>(DEFAULT_PARTIAL_TIERS);
   // mes parcial: se cobra por clase desde la fecha elegida, más el recargo según cuántas clases
@@ -122,7 +124,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
         const pre = takeNavData('caja.preselect'); const st = pre ? list.find(x => x.id === pre) : null; if (st) setWho(st);   // "Nueva venta" desde la ficha
       });
   }, [co]);
-  const reset = () => { setLeaveDebt(false); setBals([]); setWho(null); setCounter(false); setCustomer(''); setOwed([]); setSel(new Set()); setCart([]); setOthers([]); setPays([]); setNote(''); setFamily([]); setCredit(0); setNext(false); };
+  const reset = () => { setGot(''); setLeaveDebt(false); setBals([]); setWho(null); setCounter(quick); setCustomer(''); setOwed([]); setSel(new Set()); setCart([]); setOthers([]); setPays([]); setNote(''); setFamily([]); setCredit(0); setNext(false); };
 
   const loadOwed = useCallback(async (st: Stu, includeNext: boolean) => {
     setLoading(true); setMsg(null);
@@ -149,6 +151,9 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
   const paid = pays.reduce((n, p) => n + toCents(p.amount), 0);
   const over = paid - total;
   useEffect(() => { const ef = methods.find(m => m.kind === 'efectivo') ?? methods[0]; setPays(ps => ps.length ? ps : ef ? [newLine(ef.id)] : []); }, [methods]);
+  useEffect(() => { if (quick && !who) setCounter(true); }, [quick, who]);
+  useEffect(() => { if (quick && !who) setPays(ps => ps.length === 1 ? [{ ...ps[0], amount: total ? (total / 100).toFixed(2) : '' }] : ps); }, [quick, who, total]);
+  const addProduct = (p: Prod) => setCart(c => { const i = c.findIndex(x => x.p.id === p.id && x.size === (p.sizes?.[0] ?? '')); return i >= 0 ? c.map((x, j) => j === i ? { ...x, qty: x.qty + 1 } : x) : [...c, { p, qty: 1, size: p.sizes?.[0] ?? '', event_id: nearestEvent(p.id) || extra.event_id }]; });
 
   async function charge() {
     setMsg(null);
@@ -166,6 +171,7 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
     if (error) { setBusy(false); return setMsg(error.message); }
     const err = await attachProofs(co, data as string, real, methods);
     setBusy(false); if (err) setMsg(err);
+    if (quick && !who) { setLast({ id: data as string, total }); reset(); const ef = methods.find(m => m.kind === 'efectivo') ?? methods[0]; setPays(ef ? [newLine(ef.id)] : []); return; }
     setReceipt(data as string); reset();
   }
 
@@ -177,7 +183,8 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
       <div className="space-y-3">
         {!who && !counter && <div className="space-y-2 rounded-xl bg-white p-4 shadow-sm">
           <div className="flex gap-2"><input autoFocus className={`${field} flex-1`} placeholder="Buscar alumna por nombre…" value={q} onChange={e => setQ(e.target.value)} />
-            <button className="rounded-lg border px-3 py-2 text-sm" onClick={() => setCounter(true)}>Venta de mostrador</button></div>
+            <button className="rounded-lg border px-3 py-2 text-sm" onClick={() => setCounter(true)}>Venta de mostrador</button>
+            <button className="rounded-lg border px-3 py-2 text-sm" title="Para la tiendita: botones de productos y cobro en un toque" onClick={() => setQuick(true)}>⚡ Venta rápida</button></div>
           {found.map(s => <button key={s.id} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-slate-50" onClick={() => { setWho(s); setQ(''); }}>
             <Photo path={s.photo_path} size={28} />{s.full_name}{s.kind === 'prospecto' && <span className="text-xs text-amber-700">prospecto</span>}</button>)}
         </div>}
@@ -186,7 +193,18 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
             {family.length > 1 && <p className="text-xs text-slate-500">Se cobra junto con su familia: {family.filter(f => f.id !== who.id).map(f => f.full_name).join(', ')}</p>}
             {credit > 0 && <p className="text-xs text-green-700">Tiene {money(credit)} a favor</p>}</div></>
             : <input className={`${field} w-64`} placeholder="Nombre del cliente (opcional)" value={customer} onChange={e => setCustomer(e.target.value)} />}
-            <button className="ml-auto text-sm text-slate-500" onClick={reset}>Cambiar</button></div>
+            {quick && !who ? <button className="ml-auto text-sm text-slate-500" onClick={() => { setQuick(false); setCounter(false); setCart([]); setOthers([]); }}>Salir de venta rápida</button>
+              : <button className="ml-auto text-sm text-slate-500" onClick={reset}>Cambiar</button>}</div>
+          {last && quick && <p className="flex items-center gap-2 rounded-lg bg-green-50 p-2 text-sm text-green-800">✓ Venta de {money(last.total)} cobrada.
+            <button className="underline" onClick={() => { setReceipt(last.id); setLast(null); }}>Ver recibo</button><button className="ml-auto text-xs" onClick={() => setLast(null)}>✕</button></p>}
+          {quick && !who && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+            {products.map(p => { const inCart = cart.filter(c => c.p.id === p.id).reduce((n, c) => n + c.qty, 0); return (
+              <button key={p.id} onClick={() => addProduct(p)} className={`relative rounded-xl border-2 p-3 text-left transition active:scale-95 ${inCart ? 'border-brand bg-brand/5' : 'border-slate-200 hover:border-brand'}`}>
+                <span className="block text-sm font-semibold leading-tight">{p.name}</span><span className="block text-xs text-slate-500">{p.category}</span>
+                <span className="mt-1 block text-base font-bold">{money(p.price_cents)}</span>
+                {inCart > 0 && <span className="absolute right-2 top-2 grid h-6 min-w-6 place-items-center rounded-full bg-brand px-1.5 text-xs font-bold text-white">{inCart}</span>}</button>); })}
+            {!products.length && <p className="col-span-full text-sm text-slate-400">No hay productos activos en esta empresa. Agrégalos en Productos e inventario → Catálogo.</p>}
+          </div>}
 
           {who && <div className="space-y-1">
             <div className="flex items-center gap-2"><h4 className="text-sm font-semibold">Lo que debe hoy</h4>
@@ -247,6 +265,8 @@ function Cobrar({ co, methods }: { co: string; methods: Method[] }) {
           {over < 0 ? `Faltan ${money(-over)}` : over > 0 ? (who ? `Quedan ${money(over)} a favor de ${who.full_name}` : `Sobran ${money(over)}: da cambio y ajusta lo pagado`) : 'Pago exacto'}</p>}
         {over < 0 && who && <label className="flex items-start gap-2 rounded-lg bg-amber-50 p-2 text-sm"><input type="checkbox" className="mt-1" checked={leaveDebt} onChange={e => setLeaveDebt(e.target.checked)} />
           <span>Dejar adeudo de <b>{money(-over)}</b>: queda en su historial y lo puede pagar después en abonos.</span></label>}
+        {quick && !who && <div className="flex items-center gap-2 rounded-lg bg-slate-50 p-2 text-sm"><span>Recibí</span><input className={`${field} w-28`} inputMode="decimal" placeholder="$" value={got} onChange={e => setGot(e.target.value)} />
+          {toCents(got) > 0 && <span className={toCents(got) >= total ? 'font-semibold text-green-700' : 'text-red-700'}>{toCents(got) >= total ? `Cambio: ${money(toCents(got) - total)}` : `Faltan ${money(total - toCents(got))}`}</span>}</div>}
         <input className={`${field} w-full`} placeholder="Nota (opcional)" value={note} onChange={e => setNote(e.target.value)} />
         <button disabled={busy || !lines.length || (over < 0 && !(who && leaveDebt))} className={`${btn} w-full py-3 text-base`} onClick={charge}>{busy ? 'Cobrando…' : over < 0 && leaveDebt ? `Cobrar ${money(paid)} y dejar ${money(-over)} de adeudo` : `Cobrar ${money(total)}`}</button>
         {msg && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{msg}</p>}
