@@ -8,8 +8,9 @@ import { capLoanLines, type LoanLine } from './loans.ts';
 const fmt = (c: Cents) => `$${(c / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${(c % 100n).toString().padStart(2, '0')}`;
 
 /** projected: día posterior al último reporte del checador; se paga según su horario hasta tener checadas. */
-export interface PeriodDay extends WorkDay { late: boolean; scheduled?: boolean; warmupInactive?: boolean; projected?: boolean }
-export type DayStatus = '' | 'Tarde' | 'Falta' | 'Justificada' | 'Proyectado';
+export interface PeriodDay extends WorkDay { late: boolean; scheduled?: boolean; warmupInactive?: boolean; projected?: boolean; offLabel?: string }
+const OFF: string[] = ['Inhábil', 'Vacaciones', 'Permiso', 'Incapacidad'];
+export type DayStatus = '' | 'Tarde' | 'Falta' | 'Justificada' | 'Proyectado' | 'Inhábil' | 'Vacaciones' | 'Permiso' | 'Incapacidad';
 export interface PeriodInput {
   period: Period;
   payDate: string;
@@ -94,7 +95,7 @@ export function computePeriodLine(i: PeriodInput): PeriodLine {
     detail: {
       days: i.days.filter(d => d.scheduled || d.attended || d.paidMinutes > 0 || d.excused).map(d => ({
         date: d.date, minutes: d.paidMinutes, scheduled: !!d.scheduled, warmupInactive: warmApplies && !!d.warmupInactive,
-        status: (d.projected ? 'Proyectado' : d.excused ? 'Justificada' : !d.attended && d.scheduled ? 'Falta' : d.late ? 'Tarde' : '') as DayStatus })),
+        status: (d.projected ? 'Proyectado' : d.offLabel ? d.offLabel : d.excused ? 'Justificada' : !d.attended && d.scheduled ? 'Falta' : d.late ? 'Tarde' : '') as DayStatus })),
       warmup,
       manual: manual.map(m => ({ label: m.label, amount: m.amountCents.toString() })),
       inputs: {
@@ -131,7 +132,8 @@ export function recomputeLine(prev: PeriodLine['detail'], period: Period, payDat
     concepts: prev.inputs.concepts.map(c => ({ key: c.key, label: c.label, kind: c.kind as Concept['kind'], amountCents: BigInt(c.amount), weekdays: c.weekdays })),
     days: days.map(d => ({ date: d.date, paidMinutes: d.minutes, scheduled: d.scheduled, warmupInactive: d.warmupInactive,
       attended: d.status !== 'Falta' && d.status !== 'Justificada' && (d.minutes > 0 || d.status === 'Tarde'),
-      excused: d.status === 'Justificada', late: d.status === 'Tarde', projected: d.status === 'Proyectado' })),
+      excused: d.status === 'Justificada' || OFF.includes(d.status), late: d.status === 'Tarde', projected: d.status === 'Proyectado',
+      offLabel: OFF.includes(d.status) ? d.status : undefined })),
     extras: prev.inputs.extras.map(toDed), deductions: prev.inputs.deductions.map(toDed),
     loanLines: prev.loanLines.map(l => ({ loanId: l.loan_id, label: l.label, amountCents: BigInt(l.amount), skipped: l.skipped, balanceAfterCents: BigInt(l.balance_after) })),
   });

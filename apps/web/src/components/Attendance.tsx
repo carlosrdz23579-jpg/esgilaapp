@@ -5,10 +5,11 @@ import { useAuth } from '../lib/auth';
 import { parseCheckerSheet, mergeReports, RAW_SHEET_NAMES, type CheckerReport } from '@domain/checador';
 import WorkSchedulePanel from './WorkSchedule';
 import { suggestWeekly, ISSUE_LABEL, type ReviewKind, type ReviewedDay } from '@domain/attendance';
-import { loadAttendance, addDays, type EmpLite, type EmpAttendance } from '../lib/attendanceData';
+import { loadAttendance, addDays, OFF_LABEL, type EmpLite, type EmpAttendance } from '../lib/attendanceData';
 import { numberedPeriods, useSchedules } from '../lib/payPeriods';
 import { usePersisted } from '../lib/usePersisted';
 import { Modal, TimeSelect } from './ui';
+import { ManualPunches, DayOffs } from './PersonalDays';
 
 const field = 'rounded-lg border border-slate-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
 const btn = 'rounded-lg bg-brand px-4 py-2 text-sm font-medium text-white disabled:opacity-60';
@@ -20,17 +21,23 @@ type EmpDays = EmpAttendance;
 interface Mapping { device_id: string; employee_id: string | null; ignored: boolean; label: string | null }
 
 export default function Attendance() {
-  const { companies, companyId } = useAuth();
-  const [tab, setTab] = usePersisted<'subir' | 'revisar'>('asistencia:tab', 'subir');
+  const { companies, companyId, can } = useAuth();
+  const canManual = can('manual_punches', 'create') || can('manual_punches', 'view');
+  const [tab, setTab] = usePersisted<string>('asistencia:tab', 'subir');
+  const tabs: [string, string][] = [['subir', '1. Subir reporte del checador'], ['revisar', '2. Revisar excepciones'], ...(canManual ? [['manual', '✍️ Registro manual de llegadas'] as [string, string]] : []),
+    ['inhabiles', '🏖️ Días inhábiles y vacaciones']];
+  const cur = tabs.some(t => t[0] === tab) ? tab : 'subir';
+  const needCo = <p className="rounded-xl border border-dashed bg-white p-4 text-sm text-slate-500">Elige una empresa en el selector de arriba: cada sucursal revisa y paga a su personal.</p>;
   return (
     <div className="space-y-4">
-      <div className="flex gap-2">
-        {(['subir', 'revisar'] as const).map(t => (
-          <button key={t} onClick={() => setTab(t)} className={`rounded-lg px-3 py-1.5 text-sm ${tab === t ? 'bg-brand text-white' : 'bg-white shadow-sm'}`}>
-            {t === 'subir' ? '1. Subir reporte del checador' : '2. Revisar excepciones'}</button>))}
+      <div className="flex flex-wrap gap-2">
+        {tabs.map(([t, l]) => (
+          <button key={t} onClick={() => setTab(t)} className={`rounded-lg px-3 py-1.5 text-sm ${cur === t ? 'bg-brand text-white' : 'bg-white shadow-sm'}`}>{l}</button>))}
       </div>
-      {tab === 'subir' ? <Upload companies={companies.filter(c => c.is_active)} defaultCompany={companyId !== 'all' ? companyId : ''} onDone={() => setTab('revisar')} />
-        : companyId === 'all' ? <p className="rounded-xl border border-dashed bg-white p-4 text-sm text-slate-500">Elige una empresa en el selector de arriba: cada sucursal revisa y paga a su personal.</p>
+      {cur === 'subir' ? <Upload companies={companies.filter(c => c.is_active)} defaultCompany={companyId !== 'all' ? companyId : ''} onDone={() => setTab('revisar')} />
+        : companyId === 'all' ? needCo
+        : cur === 'manual' ? <ManualPunches companyId={companyId} />
+        : cur === 'inhabiles' ? <DayOffs companyId={companyId} />
         : <Review companyId={companyId} />}
     </div>
   );
@@ -180,10 +187,10 @@ function Review({ companyId }: { companyId: string }) {
     if (from > to) return setMsg('La fecha inicial debe ser antes de la final.');
     setLoading(true); setMsg(null);
     try {
-      const em = await supabase.from('employees').select('id,full_name,company_id,state').eq('company_id', companyId).eq('state', 'activo').order('full_name');
+      const em = await supabase.from('employees').select('id,full_name,company_id,state,department_id,group_id').eq('company_id', companyId).eq('state', 'activo').order('full_name');
       if (em.error) throw em.error;
       const all = await loadAttendance(companyId, (em.data as EmpLite[]) ?? [], from, to);
-      setData(all.filter(x => x.hasSchedule || x.days.some(d => d.punches.length)));
+      setData(all.filter(x => x.hasSchedule || x.days.some(d => d.punches.length) || Object.keys(x.manual).length));
     } catch (e) { setMsg((e as Error).message); }
     setLoading(false);
   }, [companyId, from, to]);
@@ -215,15 +222,16 @@ function Review({ companyId }: { companyId: string }) {
       <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
         <table className="w-full text-left text-sm">
           <thead className="bg-slate-100 text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Empleado</th><th className="px-3 py-2">Horas pagables</th>
-            <th className="px-3 py-2">Retardos</th><th className="px-3 py-2">Faltas</th><th className="px-3 py-2">Pendiente</th></tr></thead>
-          <tbody>{visible.map(({ emp, hasSchedule, days }) => {
-            const pend = days.filter(d => d.pending.length).length;
+            <th className="px-3 py-2">Retardos</th><th className="px-3 py-2">Faltas</th><th className="px-3 py-2">Reloj vs. manual</th><th className="px-3 py-2">Pendiente</th></tr></thead>
+          <tbody>{visible.map(({ emp, hasSchedule, days, manual }) => {
+            const pend = days.filter(d => d.pending.length).length; const dif = days.filter(d => compare(d.punches, manual[d.date]).status === 'diferente' || compare(d.punches, manual[d.date]).status === 'solo_manual').length;
             return (
               <tr key={emp.id} className={`cursor-pointer border-t hover:bg-slate-50 ${openId === emp.id ? 'bg-brand/5' : ''}`} onClick={() => setOpenId(emp.id)}>
                 <td className="px-3 py-2 font-medium text-brand">{emp.full_name} <PersonLink kind="employee" id={emp.id} className="ml-1 text-xs text-slate-400">👤</PersonLink></td>
                 <td className="px-3 py-2">{hm(days.reduce((n, d) => n + d.paidMinutes, 0))}</td>
                 <td className="px-3 py-2">{days.filter(d => d.issues.includes('retardo')).length}</td>
                 <td className="px-3 py-2">{days.filter(d => d.issues.includes('falta') && !d.excused).length}</td>
+                <td className="px-3 py-2 text-xs">{Object.keys(manual).length === 0 ? <span className="text-slate-400">—</span> : dif ? <span className="rounded-full bg-amber-100 px-2 text-amber-800">{dif} día(s) no coinciden</span> : <span className="text-green-700">coinciden</span>}</td>
                 <td className="px-3 py-2 text-xs">{!hasSchedule ? <span className="rounded-full bg-amber-100 px-2 text-amber-800">sin horario base</span>
                   : pend ? <span className="text-amber-700">{pend} día(s) por revisar</span> : <span className="text-green-700">revisado</span>}</td>
               </tr>);
@@ -238,12 +246,13 @@ function Review({ companyId }: { companyId: string }) {
 
 /** Ventana con los días de una persona y las acciones de revisión. */
 function EmployeeReview({ x, from, canEdit, onClose, onChanged }: { x: EmpDays; from: string; canEdit: boolean; onClose: () => void; onChanged: () => void }) {
-  const { emp, hasSchedule, days, byDate } = x;
+  const { emp, hasSchedule, days, byDate, manual } = x;
   const [all, setAll] = usePersisted('asistencia:todosLosDias', false);
   const [fix, setFix] = useState<ReviewedDay | null>(null);
   const [ask, setAsk] = useState<{ d: ReviewedDay; kind: ReviewKind } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const shown = days.filter(d => d.punches.length || d.scheduledMinutes || d.issues.length).filter(d => all || d.pending.length || d.notes.length);
+  const shown = days.filter(d => d.punches.length || d.scheduledMinutes || d.issues.length || manual[d.date] || d.dayOff)
+    .filter(d => all || d.pending.length || d.notes.length || (manual[d.date] && compare(d.punches, manual[d.date]).status !== 'igual'));
 
   async function save(d: ReviewedDay, kind: ReviewKind, reason: string, times?: string[]) {
     setMsg(null);
@@ -265,17 +274,25 @@ function EmployeeReview({ x, from, canEdit, onClose, onChanged }: { x: EmpDays; 
         <tbody>{shown.map(d => (
           <tr key={d.date} className="border-t align-top">
             <td className="py-1.5">{dayLabel(d.date)}</td>
-            <td>{d.punches.join(' ') || '—'}{d.resolvedBy.includes('corregir_checadas') && <span className="text-slate-400"> (corregidas)</span>}</td>
+            <td><div className="space-y-0.5">
+              <p title="Reloj checador">🕐 {d.punches.join(' ') || '—'}{d.resolvedBy.includes('corregir_checadas') && <span className="text-slate-400"> (corregidas)</span>}</p>
+              {manual[d.date] && (() => { const c = compare(d.punches, manual[d.date]); return <p title="Registro manual" className={c.status === 'igual' ? 'text-green-700' : 'text-amber-700'}>
+                ✍️ {manual[d.date].map(m => `${m.time}${m.kind === 'salida' ? ' (salida)' : ''}`).join(' ')} <span className="text-slate-400">· {[...new Set(manual[d.date].map(m => m.author ?? ''))].join(', ')}</span>
+                {c.status === 'diferente' && <span> · difiere {c.diff} min</span>}{c.status === 'solo_manual' && <span> · el reloj no registró</span>}</p>; })()}
+            </div></td>
             <td>{hm(d.paidMinutes)}{d.approvedExtraMinutes > 0 && <span className="text-green-700"> (+{hm(d.approvedExtraMinutes)} extra)</span>}</td>
             <td>{d.issues.length === 0 && d.notes.length === 0 ? <span className="text-green-700">OK</span> : d.issues.map(i => (
               <span key={i} className={`mr-1 rounded px-1 ${d.pending.includes(i) ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500 line-through'}`}>
                 {ISSUE_LABEL[i]}{i === 'retardo' ? ` ${d.lateMinutes} min` : ''}{i === 'fuera_de_horario' ? ` ${d.outsideBlocks.map(b => `${b.start}–${b.end}`).join(', ')}` : ''}</span>))}
               {d.notes.map((n, k) => <span key={k} className="mr-1 rounded bg-blue-50 px-1 text-blue-700">{n}</span>)}
-              {d.excused && <span className="text-slate-500">justificada</span>}</td>
+              {d.dayOff ? <span className={`rounded px-1 ${d.dayOff.kind === 'vacaciones' ? 'bg-teal-50 text-teal-800' : 'bg-violet-50 text-violet-800'}`}>{OFF_LABEL[d.dayOff.kind]}: {d.dayOff.title}{d.dayOff.paid ? ' (se paga)' : ' (no se paga)'}</span>
+                : d.excused && <span className="text-slate-500">justificada</span>}</td>
             <td className="space-x-2 whitespace-nowrap text-right">{canEdit && <>
               {(d.pending.includes('fuera_de_horario') || d.pending.includes('sin_horario')) && <button className="text-green-700" onClick={() => setAsk({ d, kind: 'aprobar_extra' })}>Pagar extra</button>}
               {d.pending.includes('falta') && <button className="text-brand" onClick={() => setAsk({ d, kind: 'justificar_falta' })}>Justificar</button>}
               {d.pending.includes('retardo') && <button className="text-brand" onClick={() => setAsk({ d, kind: 'quitar_retardo' })}>Quitar retardo</button>}
+              {manual[d.date] && compare(d.punches, manual[d.date]).status !== 'igual' && <button className="text-amber-700" title="Reemplaza las checadas del día por las del registro manual"
+                onClick={() => { const t = manual[d.date].map(m => m.time).sort(); save(d, 'corregir_checadas', `Se usó el registro manual de ${[...new Set(manual[d.date].map(m => m.author ?? 'recepción'))].join(', ')}`, t.length === 1 ? [t[0], d.punches.at(-1) ?? t[0]] : t); }}>Usar el manual</button>}
               <button className="text-brand" onClick={() => setFix(d)}>Corregir</button>
               {d.pending.length > 0 && <button className="text-slate-600" onClick={() => setAsk({ d, kind: 'aceptar' })}>Dejar así</button>}</>}</td>
           </tr>))}
@@ -331,4 +348,15 @@ function FixPunches({ d, name, onCancel, onSave }: { d: ReviewedDay; name: strin
       <div className="flex gap-2"><button className={btn} onClick={() => onSave([...times].sort(), reason)}>Guardar corrección</button><button className="text-sm" onClick={onCancel}>Cancelar</button></div>
     </Modal>
   );
+}
+
+/** Compara las checadas del reloj con el registro manual del día (la primera hora de cada uno = llegada). */
+function compare(clock: string[], man?: { time: string; kind: string }[]): { status: 'igual' | 'diferente' | 'solo_manual' | 'sin_manual'; diff: number } {
+  if (!man?.length) return { status: 'sin_manual', diff: 0 };
+  if (!clock.length) return { status: 'solo_manual', diff: 0 };
+  const toM = (t: string) => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+  const inM = man.filter(m => m.kind !== 'salida').map(m => toM(m.time)).sort((a, b) => a - b)[0];
+  if (inM === undefined) return { status: 'igual', diff: 0 };
+  const diff = Math.abs(toM([...clock].sort()[0]) - inM);
+  return { status: diff > 10 ? 'diferente' : 'igual', diff };
 }

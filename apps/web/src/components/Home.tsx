@@ -93,7 +93,7 @@ export default function Home({ modules }: { modules: { key: string; label: strin
         if (low) out.push({ key: 'stock', label: 'Inventario bajo', value: String(low), hint: 'tallas en o bajo el mínimo', tone: 'warn', to: 'inventario' });
       })());
       if (['view', 'edit', 'configure'].some(x => can('expenses', x))) jobs.push((async () => {
-        const r = await supabase.from('expenses').select('amount_cents').in('company_id', ids).eq('month', `${t.slice(0, 7)}-01`).is('cancelled_at', null).limit(5000);
+        const r = await supabase.from('expenses').select('amount_cents').in('company_id', ids).eq('month', `${t.slice(0, 7)}-01`).is('cancelled_at', null).eq('status', 'aprobado').limit(5000);
         out.push({ key: 'gastos', label: 'Gastos del mes', value: formatMXN(((r.data ?? []) as { amount_cents: number }[]).reduce((a, x) => a + Number(x.amount_cents), 0)), tone: 'info', to: 'gastos' });
       })());
       jobs.push((async () => {

@@ -309,7 +309,7 @@ async function loadFin(ids: string[], ym: string): Promise<Fin> {
     supabase.from('plan_prepayments').select('total_cents').in('company_id', ids).is('cancelled_at', null).gte('paid_on', from).lte('paid_on', to),
     supabase.from('sale_lines').select('kind,amount_cents,sales!inner(company_id,cancelled_at,sold_on)').in('sales.company_id', ids).is('sales.cancelled_at', null)
       .not('kind', 'in', '(mensualidad,cambio_plan,saldo_favor)').gte('sales.sold_on', from).lte('sales.sold_on', to),
-    supabase.from('expenses').select('amount_cents,category_id').in('company_id', ids).eq('month', from).is('cancelled_at', null),
+    supabase.from('expenses').select('amount_cents,category_id').in('company_id', ids).eq('month', from).is('cancelled_at', null).eq('status', 'aprobado'),
     supabase.from('expense_categories').select('id,kind').in('company_id', ids),
     supabase.from('parent_feedback').select('kind,status').in('company_id', ids).gte('received_on', from).lte('received_on', to),
     supabase.from('trial_classes').select('attended,students!inner(kind)').in('company_id', ids).is('cancelled_at', null).gte('date', from).lte('date', to),
@@ -327,7 +327,7 @@ async function loadFin(ids: string[], ym: string): Promise<Fin> {
   if (evList.length) {
     const evIds = evList.map(e => e.id);
     const [si, se] = await Promise.all([supabase.from('sale_lines').select('event_id,amount_cents,sales!inner(cancelled_at)').in('event_id', evIds).is('sales.cancelled_at', null),
-      supabase.from('expenses').select('event_id,amount_cents').in('event_id', evIds).is('cancelled_at', null)]);
+      supabase.from('expenses').select('event_id,amount_cents').in('event_id', evIds).is('cancelled_at', null).eq('status', 'aprobado')]);
     events = evList.map(e => ({ name: e.name, inc: ((si.data ?? []) as { event_id: string; amount_cents: number }[]).filter(x => x.event_id === e.id).reduce((n, x) => n + Number(x.amount_cents), 0),
       exp: ((se.data ?? []) as { event_id: string; amount_cents: number }[]).filter(x => x.event_id === e.id).reduce((n, x) => n + Number(x.amount_cents), 0) }));
   }

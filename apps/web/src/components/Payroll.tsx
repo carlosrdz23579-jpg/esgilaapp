@@ -4,7 +4,7 @@ import { inWarmup } from '../lib/warmup';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { formatMXN } from '../lib/money';
-import { loadAttendance, addDays, type EmpLite } from '../lib/attendanceData';
+import { loadAttendance, addDays, OFF_LABEL, type EmpLite } from '../lib/attendanceData';
 import { effectiveFor, toConfig, type Schedule } from './Companies';
 import { periodsBetween, periodNumber } from '@domain/pay-calendar';
 import { computePeriodLine, recomputeLine, type PeriodLine } from '@domain/period-payroll';
@@ -195,7 +195,10 @@ function RunPanel({ companyId, period, run, onChanged, canEdit, canAuth, isDirec
         const line = computePeriodLine({
           period: { start: period.start, end: period.end }, payDate, lateDeductionBps: cfg?.late_deduction_bps ?? 2500, warmupDeductionMin: cfg?.warmup_deduction_min ?? 30, concepts,
           warmupApplies: inWarmup(emp as { in_warmup?: boolean | null; department_id?: string | null }, coachDepts),
-          days: a.days.map(d => isProj(d)
+          days: a.days.map(d => d.dayOff
+            ? { date: d.date, paidMinutes: d.dayOff.paid ? Math.max(d.paidMinutes, d.scheduledMinutes) : d.paidMinutes, attended: d.attended, excused: true, late: false,
+                scheduled: d.scheduledMinutes > 0, offLabel: OFF_LABEL[d.dayOff.kind], warmupInactive: false }
+            : isProj(d)
             ? { date: d.date, paidMinutes: d.scheduledMinutes, attended: true, excused: false, late: false, scheduled: true, projected: true, warmupInactive: noWarm.has(`${emp.id}|${d.date}`) }
             : { date: d.date, paidMinutes: d.paidMinutes, attended: d.attended, excused: d.excused,
                 late: d.issues.includes('retardo'), scheduled: d.scheduledMinutes > 0, warmupInactive: noWarm.has(`${emp.id}|${d.date}`) }),
@@ -452,7 +455,7 @@ function MyPayroll() {
 }
 
 /** Calendario del mes con los días que se pagan en ese periodo y las horas de cada día. */
-const ST_COLOR: Record<string, string> = { '': 'bg-green-50 text-green-800 border-green-200', Tarde: 'bg-amber-50 text-amber-800 border-amber-200', Falta: 'bg-red-50 text-red-700 border-red-200',
+const ST_COLOR: Record<string, string> = { Inhábil: 'bg-violet-50 text-violet-800 border-violet-200', Vacaciones: 'bg-teal-50 text-teal-800 border-teal-200', Permiso: 'bg-sky-50 text-sky-800 border-sky-200', Incapacidad: 'bg-sky-50 text-sky-800 border-sky-200', '': 'bg-green-50 text-green-800 border-green-200', Tarde: 'bg-amber-50 text-amber-800 border-amber-200', Falta: 'bg-red-50 text-red-700 border-red-200',
   Justificada: 'bg-sky-50 text-sky-800 border-sky-200', Proyectado: 'bg-slate-50 text-slate-500 border-dashed border-slate-300' };
 function PayCalendar({ line, start, end }: { line: Line; start: string; end: string }) {
   const days = new Map((line.detail.days ?? []).map(d => [d.date, d]));
@@ -484,7 +487,7 @@ function PayCalendar({ line, start, end }: { line: Line; start: string; end: str
             </div></div>; })}
       </div>
       <p className="flex flex-wrap gap-2 text-[11px] text-slate-500"><span className="rounded border border-green-200 bg-green-50 px-1.5">trabajado</span><span className="rounded border border-amber-200 bg-amber-50 px-1.5">tarde</span>
-        <span className="rounded border border-red-200 bg-red-50 px-1.5">falta</span><span className="rounded border border-sky-200 bg-sky-50 px-1.5">justificada</span>
+        <span className="rounded border border-red-200 bg-red-50 px-1.5">falta</span><span className="rounded border border-sky-200 bg-sky-50 px-1.5">justificada / permiso</span><span className="rounded border border-violet-200 bg-violet-50 px-1.5">inhábil</span><span className="rounded border border-teal-200 bg-teal-50 px-1.5">vacaciones</span>
         <span className="rounded border border-dashed border-slate-300 px-1.5">proyectado (aún sin checador)</span><span>💵 día de pago</span></p>
     </div>
   );

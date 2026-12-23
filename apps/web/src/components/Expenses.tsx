@@ -177,7 +177,7 @@ function Summary({ co, month, cats }: { co: string; month: string; cats: Cat[] }
           .then(([a, b]) => { const m = new Map<string, unknown>(); for (const x of [...(a.data ?? []), ...(b.data ?? [])]) m.set((x as { id: string }).id, x); return { data: [...m.values()] }; }),
         supabase.from('plan_prepaid_months').select('amount_cents').eq('company_id', co).eq('month', from),
         supabase.from('subscriptions').select('id,student_id').eq('company_id', co).is('cancelled_at', null).lte('start_month', from).or(`end_month.is.null,end_month.gte.${from}`),
-        supabase.from('expenses').select('amount_cents,category_id').eq('company_id', co).eq('month', from).is('cancelled_at', null),
+        supabase.from('expenses').select('amount_cents,category_id').eq('company_id', co).eq('month', from).is('cancelled_at', null).eq('status', 'aprobado'),
         supabase.rpc('payroll_expense', { p_company: co, p_month: from })]);
       const ls = (lines.data ?? []) as unknown as { kind: string; month: string | null; amount_cents: number; sales: { sold_on: string } }[];
       const planSales = ls.filter(l => ['mensualidad', 'cambio_plan'].includes(l.kind) && l.month === from).reduce((n, l) => n + Number(l.amount_cents), 0)
@@ -264,7 +264,7 @@ function Events({ co, events, cats, onChanged }: { co: string; events: Ev[]; cat
     if (!events.length) return;
     const ids = events.map(e => e.id);
     Promise.all([supabase.from('sale_lines').select('event_id,amount_cents,sales!inner(cancelled_at)').in('event_id', ids).is('sales.cancelled_at', null),
-      supabase.from('expenses').select('event_id,amount_cents,category_id').in('event_id', ids).is('cancelled_at', null)]).then(([s, e]) => {
+      supabase.from('expenses').select('event_id,amount_cents,category_id').in('event_id', ids).is('cancelled_at', null).eq('status', 'aprobado')]).then(([s, e]) => {
       const out: typeof nums = {};
       for (const id of ids) out[id] = { inc: 0, exp: 0, byCat: {} };
       for (const x of (s.data ?? []) as { event_id: string; amount_cents: number }[]) out[x.event_id].inc += Number(x.amount_cents);
@@ -381,7 +381,7 @@ function ProductProfit({ co, products }: { co: string; products: Prod[] }) {
   const [data, setData] = useState<Record<string, { qty: number; inc: number; cost: number; boughtQty: number }>>({});
   useEffect(() => {
     Promise.all([supabase.from('sale_lines').select('product_id,qty,amount_cents,sales!inner(company_id,cancelled_at)').eq('sales.company_id', co).is('sales.cancelled_at', null).not('product_id', 'is', null),
-      supabase.from('expenses').select('product_id,product_qty,amount_cents').eq('company_id', co).is('cancelled_at', null).not('product_id', 'is', null)]).then(([s, e]) => {
+      supabase.from('expenses').select('product_id,product_qty,amount_cents').eq('company_id', co).is('cancelled_at', null).eq('status', 'aprobado').not('product_id', 'is', null)]).then(([s, e]) => {
       const out: typeof data = {};
       const g = (id: string) => (out[id] ??= { qty: 0, inc: 0, cost: 0, boughtQty: 0 });
       for (const x of (s.data ?? []) as { product_id: string; qty: number; amount_cents: number }[]) { g(x.product_id).qty += Number(x.qty); g(x.product_id).inc += Number(x.amount_cents); }

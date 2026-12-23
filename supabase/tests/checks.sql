@@ -1459,3 +1459,27 @@ begin
   reset role;
   raise notice 'OK: inhábiles, registro manual, tareas y compras con autorización';
 end $$;
+
+-- 0073: gasto compartido por alumnas y por porcentaje
+do $$
+declare dir uuid := (select id from public.app_users where email = 'aldost228@gmail.com');
+        vin uuid := (select id from public.companies where trade_name = 'ESGILA Viñedos');
+        car uuid := (select id from public.companies where trade_name = 'ESGILA CAR');
+        cat uuid := (select id from public.expense_categories where company_id = vin limit 1);
+        m date := date_trunc('month', app.today_mx())::date; e1 uuid; e2 uuid; nv int; nc int; sv bigint; sc bigint;
+begin
+  perform set_config('request.jwt.claim.sub', dir::text, true);
+  set local role authenticated;
+  insert into public.expenses (company_id, month, category_id, description, amount_cents, split_mode, split)
+    values (vin, m, cat, 'Luz compartida', 100000, 'alumnas', jsonb_build_object('companies', jsonb_build_array(vin, car))) returning id into e1;
+  insert into public.expenses (company_id, month, category_id, description, amount_cents, split_mode, split)
+    values (vin, m, cat, 'Internet', 10000, 'porcentaje', jsonb_build_object(vin::text, 70, car::text, 30)) returning id into e2;
+  nv := app.active_students_at(vin, (m + interval '1 month - 1 day')::date); nc := app.active_students_at(car, (m + interval '1 month - 1 day')::date);
+  select amount_cents into sv from public.expense_shares(array[vin, car], m, m) where expense_id = e1 and company_id = vin;
+  select amount_cents into sc from public.expense_shares(array[vin, car], m, m) where expense_id = e1 and company_id = car;
+  if sv + sc not between 99999 and 100001 then raise exception 'reparto no suma (% + %)', sv, sc; end if;
+  if nv + nc > 0 and abs(sv - round(100000.0 * nv / (nv + nc))) > 1 then raise exception 'reparto por alumnas mal (% de %/%)', sv, nv, nc; end if;
+  if (select amount_cents from public.expense_shares(array[car], m, m) where expense_id = e2) <> 3000 then raise exception 'reparto por porcentaje mal'; end if;
+  reset role;
+  raise notice 'OK: gastos compartidos';
+end $$;
