@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth';
 import { usePersisted } from '../lib/usePersisted';
 import { formatMXN } from '../lib/money';
 import { ModuleTabs } from './ui';
+import { computeOwed } from '../lib/owed';
 
 // Panel de reportes de alumnas y planes, por mes y sucursal (o ambas).
 const field = 'rounded-xl border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
@@ -39,7 +40,7 @@ export default function Reports() {
   const toggle = (id: string) => setSel(ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]);
   const at = reportsLoadedAt();
   useEffect(() => { const h = () => force(n => n + 1); window.addEventListener('esgila:reports-refresh', h); const t = window.setInterval(h, 30000); return () => { window.removeEventListener('esgila:reports-refresh', h); clearInterval(t); }; }, []);
-  const tabs: [string, string][] = [['junta', 'Junta mensual'], ['resumen', 'Resumen'], ['alumnas', 'Altas y bajas'], ['planes', 'Planes'], ['grupos', 'Ocupación de grupos'], ['asistencia', 'Asistencia'], ['prospectos', 'Prospectos']];
+  const tabs: [string, string][] = [['junta', 'Junta mensual'], ['resumen', 'Resumen'], ['alumnas', 'Altas y bajas'], ['retencion', 'Retención'], ['planes', 'Planes'], ['grupos', 'Ocupación de grupos'], ['asistencia', 'Asistencia'], ['prospectos', 'Prospectos']];
   return (
     <div className="space-y-4">
       <ModuleTabs id="reportes" tabs={tabs} value={tab} onChange={setTab} right={<>
@@ -84,6 +85,7 @@ function Body({ tab, ids, month, names }: { tab: string; ids: string[]; month: s
   if (!d) return <p className="text-sm text-slate-400">Calculando…</p>;
   if (tab === 'junta') return <Meeting d={d} ids={ids} month={month} names={names} />;
   if (tab === 'alumnas') return <Moves d={d} month={month} />;
+  if (tab === 'retencion') return <Retention d={d} ids={ids} month={month} names={names} />;
   if (tab === 'planes') return <Plans d={d} month={month} names={names} multi={ids.length > 1} />;
   if (tab === 'grupos') return <Groups ids={ids} month={month} names={names} />;
   if (tab === 'asistencia') return <Attendance ids={ids} month={month} />;
@@ -156,6 +158,160 @@ function Moves({ d, month }: { d: Data; month: string }) {
       <div className="rounded-2xl bg-white p-4 shadow-sm"><h4 className="mb-3 text-sm font-semibold">Motivos de baja</h4>
         <Bars rows={[...reasons.entries()].sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value, hint: pct(value, m.bajas.length) }))} />
         {!m.bajas.length && <p className="text-sm text-slate-400">Sin bajas en el mes.</p>}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Retención
+const DAY = 86400000;
+const monthsBetween = (a: string, b: string) => Math.max(0, (new Date(`${b}T12:00:00Z`).getTime() - new Date(`${a}T12:00:00Z`).getTime()) / DAY / 30.44);
+const addDays = (s: string, n: number) => new Date(new Date(`${s}T12:00:00Z`).getTime() + n * DAY).toISOString().slice(0, 10);
+const median = (xs: number[]) => { if (!xs.length) return 0; const a = [...xs].sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+const fm = (n: number) => `${n.toFixed(1)} meses`;
+
+function Retention({ d, ids, month, names }: { d: Data; ids: string[]; month: string; names: Record<string, string> }) {
+  const cut = month === todayMx().slice(0, 7) ? todayMx() : lastDay(month);   // fecha de corte del reporte
+  const alumnas = d.stu.filter(s => s.kind === 'alumna' && startOf(s) <= cut);
+  const end = (s: Stu) => (s.withdrawn_on && s.withdrawn_on <= cut ? s.withdrawn_on : cut);
+  const active = alumnas.filter(s => activeAt(s, cut));
+  const gone = alumnas.filter(s => s.withdrawn_on && s.withdrawn_on <= cut);
+  const tenActive = active.map(s => monthsBetween(startOf(s), cut));
+  const tenGone = gone.map(s => monthsBetween(startOf(s), s.withdrawn_on!));
+  const avgLife = tenGone.length ? tenGone.reduce((a, b) => a + b, 0) / tenGone.length : 0;
+  // Supervivencia: de las que entraron hace al menos N meses, cuántas seguían N meses después
+  const surv = [1, 3, 6, 12].map(n => {
+    const base = alumnas.filter(s => addDays(startOf(s), Math.round(n * 30.44)) <= cut);
+    const stay = base.filter(s => !s.withdrawn_on || s.withdrawn_on > addDays(startOf(s), Math.round(n * 30.44)));
+    return { n, base: base.length, stay: stay.length };
+  });
+  // Bajas y tasa de bajas de los últimos 12 meses
+  const months = Array.from({ length: 12 }, (_, i) => addM(month, i - 11)).map(ym => {
+    const first = `${ym}-01`, last = lastDay(ym), prevLast = lastDay(addM(ym, -1));
+    const start = d.stu.filter(s => activeAt(s, prevLast)).length;
+    const b = d.stu.filter(s => s.kind === 'alumna' && s.withdrawn_on && s.withdrawn_on >= first && s.withdrawn_on <= last).length;
+    return { ym, start, b, rate: start ? b / start : 0 };
+  });
+  const avgRate = months.filter(m => m.start).reduce((a, m) => a + m.rate, 0) / Math.max(1, months.filter(m => m.start).length);
+  // ¿Cuándo se van? (antigüedad al darse de baja)
+  const buckets: [string, number, number][] = [['Menos de 1 mes', 0, 1], ['1 a 3 meses', 1, 3], ['3 a 6 meses', 3, 6], ['6 a 12 meses', 6, 12], ['1 a 2 años', 12, 24], ['Más de 2 años', 24, 1e9]];
+  const byTenure = buckets.map(([label, a, b]) => ({ label, value: tenGone.filter(t => t >= a && t < b).length }));
+  const yearAgo = addDays(cut, -365);
+  const recentGone = gone.filter(s => s.withdrawn_on! > yearAgo);
+
+  // Por grupo y por maestro (últimos 12 meses)
+  interface GInfo { groups: { id: string; company_id: string; activity: string; start_time: string; discipline: string | null }[]; members: { student_id: string; class_id: string | null }[];
+    teachers: { class_id: string; employee_id: string; from_date: string; to_date: string | null; role: string }[]; emps: { id: string; full_name: string }[] }
+  const { data: g } = useCached<GInfo>(`retencion-grupos|${ids.join(',')}`, async () => {
+    const all = async <T,>(q: () => any): Promise<T[]> => { const out: T[] = []; for (let p = 0; ; p++) { const r = await q().range(p * 1000, p * 1000 + 999); if (r.error) throw r.error; out.push(...(r.data as T[])); if ((r.data as T[]).length < 1000) break; } return out; };   // eslint-disable-line @typescript-eslint/no-explicit-any
+    const groups = await all<GInfo['groups'][number]>(() => supabase.from('class_groups').select('id,company_id,activity,start_time,discipline').in('company_id', ids).order('id'));
+    const gids = groups.map(x => x.id);
+    const [members, teachers, emps] = await Promise.all([
+      all<GInfo['members'][number]>(() => supabase.from('subscription_members').select('student_id,class_id,subscriptions!inner(company_id,cancelled_at)').in('subscriptions.company_id', ids).is('subscriptions.cancelled_at', null).not('class_id', 'is', null).order('id')),
+      gids.length ? all<GInfo['teachers'][number]>(() => supabase.from('class_teachers').select('class_id,employee_id,from_date,to_date,role').in('class_id', gids).order('id')) : Promise.resolve([]),
+      all<GInfo['emps'][number]>(() => supabase.from('employees').select('id,full_name').in('company_id', ids).order('id')),
+    ]);
+    return { groups, members, teachers, emps };
+  });
+  const groupRows = useMemo(() => {
+    if (!g) return [];
+    const stuById = new Map(d.stu.map(s => [s.id, s]));
+    const inGroup = new Map<string, Set<string>>();
+    for (const m of g.members) if (m.class_id) { const set = inGroup.get(m.class_id) ?? new Set(); set.add(m.student_id); inGroup.set(m.class_id, set); }
+    return g.groups.map(gr => {
+      const st = [...(inGroup.get(gr.id) ?? [])].map(id => stuById.get(id)).filter((s): s is Stu => !!s && s.kind === 'alumna');
+      const served = st.filter(s => startOf(s) <= cut && (!s.withdrawn_on || s.withdrawn_on > yearAgo));   // estuvieron en el último año
+      const left = served.filter(s => s.withdrawn_on && s.withdrawn_on > yearAgo && s.withdrawn_on <= cut);
+      const life = st.filter(s => startOf(s) <= cut).map(s => monthsBetween(startOf(s), end(s)));
+      return { gr, served: served.length, left: left.length, rate: served.length ? left.length / served.length : 0, avg: life.length ? life.reduce((a, b) => a + b, 0) / life.length : 0, students: served };
+    }).filter(r => r.served > 0).sort((a, b) => b.rate - a.rate);
+  }, [g, d.stu, cut, yearAgo]);
+  const teacherRows = useMemo(() => {
+    if (!g) return [];
+    const out = new Map<string, { served: Set<string>; left: Set<string> }>();
+    for (const r of groupRows) {
+      const ts = g.teachers.filter(t => t.class_id === r.gr.id && t.role === 'titular' && t.from_date <= cut && (!t.to_date || t.to_date >= yearAgo));
+      for (const t of ts) {
+        const o = out.get(t.employee_id) ?? { served: new Set(), left: new Set() };
+        for (const s of r.students) { o.served.add(s.id); if (s.withdrawn_on && s.withdrawn_on > yearAgo && s.withdrawn_on <= cut) o.left.add(s.id); }
+        out.set(t.employee_id, o);
+      }
+    }
+    return [...out.entries()].map(([id, o]) => ({ id, name: g.emps.find(e => e.id === id)?.full_name ?? '—', served: o.served.size, left: o.left.size, rate: o.served.size ? o.left.size / o.served.size : 0 }))
+      .filter(r => r.served >= 3).sort((a, b) => a.rate - b.rate);
+  }, [g, groupRows, cut, yearAgo]);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Kpi label="Permanencia de las activas" value={fm(tenActive.length ? tenActive.reduce((a, b) => a + b, 0) / tenActive.length : 0)} sub={`mediana ${fm(median(tenActive))} · ${active.length} activas`} />
+        <Kpi label="Cuánto duran las que se van" value={fm(avgLife)} sub={`mediana ${fm(median(tenGone))} · ${gone.length} bajas en total`} />
+        <Kpi label="Tasa de bajas mensual" value={`${(avgRate * 100).toFixed(1)} %`} sub="promedio de los últimos 12 meses" tone={avgRate > 0.05 ? 'red' : undefined} />
+        <Kpi label="Vida esperada de una alumna" value={avgRate > 0 ? fm(1 / avgRate) : '—'} sub="1 ÷ tasa de bajas mensual (estimado)" />
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="rounded-2xl bg-white p-4 shadow-sm"><h4 className="mb-3 text-sm font-semibold">¿Cuántas siguen después de…?</h4>
+          <Bars rows={surv.map(x => ({ label: `${x.n} ${x.n === 1 ? 'mes' : 'meses'}`, value: x.base ? Math.round((x.stay / x.base) * 1000) / 10 : 0, hint: `${x.stay}/${x.base}` }))} fmt={n => `${n} %`} />
+          <p className="mt-2 text-xs text-slate-500">De las alumnas que entraron hace al menos ese tiempo, qué porcentaje seguía inscrita.</p></div>
+        <div className="rounded-2xl bg-white p-4 shadow-sm"><h4 className="mb-3 text-sm font-semibold">¿Cuándo se van? (antigüedad al darse de baja)</h4>
+          <Bars rows={byTenure.map(b => ({ ...b, hint: pct(b.value, gone.length) }))} /></div>
+        <div className="rounded-2xl bg-white p-4 shadow-sm"><h4 className="mb-3 text-sm font-semibold">Bajas por mes · últimos 12 meses</h4>
+          <Bars rows={months.map(m => ({ label: ml(m.ym), value: m.b, hint: m.start ? `${(m.rate * 100).toFixed(1)} %` : '' }))} /></div>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="overflow-x-auto rounded-2xl bg-white shadow-sm">
+          <h4 className="px-4 pt-4 text-sm font-semibold">Bajas por grupo · último año</h4>
+          {!g ? <p className="p-4 text-sm text-slate-400">Calculando…</p> : <table className="mt-2 w-full text-sm">
+            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Grupo</th>{ids.length > 1 && <th className="px-3 py-2">Sucursal</th>}<th className="px-3 py-2 text-right">Alumnas</th><th className="px-3 py-2 text-right">Bajas</th><th className="px-3 py-2 text-right">% bajas</th><th className="px-3 py-2 text-right">Permanencia</th></tr></thead>
+            <tbody>{groupRows.map(r => <tr key={r.gr.id} className="border-t"><td className="px-3 py-1.5">{r.gr.activity} <span className="text-xs text-slate-500">{r.gr.start_time?.slice(0, 5)}</span></td>{ids.length > 1 && <td className="px-3 py-1.5 text-xs">{names[r.gr.company_id]}</td>}
+              <td className="px-3 py-1.5 text-right">{r.served}</td><td className="px-3 py-1.5 text-right">{r.left}</td>
+              <td className={`px-3 py-1.5 text-right font-medium ${r.rate >= 0.3 ? 'text-red-700' : r.rate >= 0.15 ? 'text-amber-700' : 'text-green-700'}`}>{(r.rate * 100).toFixed(0)} %</td><td className="px-3 py-1.5 text-right text-xs">{fm(r.avg)}</td></tr>)}
+              {!groupRows.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">Sin alumnas asignadas a grupos.</td></tr>}</tbody></table>}
+        </div>
+        <div className="overflow-x-auto rounded-2xl bg-white shadow-sm">
+          <h4 className="px-4 pt-4 text-sm font-semibold">Retención por maestro (titular) · último año</h4>
+          {!g ? <p className="p-4 text-sm text-slate-400">Calculando…</p> : <table className="mt-2 w-full text-sm">
+            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Maestro</th><th className="px-3 py-2 text-right">Alumnas en sus grupos</th><th className="px-3 py-2 text-right">Bajas</th><th className="px-3 py-2 text-right">Retención</th></tr></thead>
+            <tbody>{teacherRows.map(r => <tr key={r.id} className="border-t"><td className="px-3 py-1.5"><PersonLink kind="employee" id={r.id}>{r.name}</PersonLink></td><td className="px-3 py-1.5 text-right">{r.served}</td><td className="px-3 py-1.5 text-right">{r.left}</td>
+              <td className={`px-3 py-1.5 text-right font-medium ${r.rate >= 0.3 ? 'text-red-700' : r.rate >= 0.15 ? 'text-amber-700' : 'text-green-700'}`}>{((1 - r.rate) * 100).toFixed(0)} %</td></tr>)}
+              {!teacherRows.length && <tr><td colSpan={4} className="px-3 py-6 text-center text-slate-400">Sin maestros titulares asignados (Asistencia → Clases de maestros).</td></tr>}</tbody></table>}
+          <p className="px-4 pb-3 pt-2 text-xs text-slate-500">Solo maestros con 3 o más alumnas. Cuenta a las alumnas de los grupos donde fue titular en el último año; si un grupo tuvo dos titulares, cuenta para ambos. Es una referencia: las bajas tienen muchas causas (revisa los motivos en Altas y bajas).</p>
+        </div>
+      </div>
+      <DebtAging ids={ids} names={names} />
+      <p className="text-xs text-slate-500">Corte al {cut}. Permanencia = tiempo desde que se inscribió hasta hoy (activas) o hasta su baja. Tasa de bajas del mes = bajas ÷ activas al iniciar el mes. Los grupos salen de los planes con grupo asignado. Últimas bajas del año: {recentGone.length}.</p>
+    </div>
+  );
+}
+
+function DebtAging({ ids, names }: { ids: string[]; names: Record<string, string> }) {
+  interface Row { company: string; student: string; age: number; amount: number }
+  const { data: rows, err } = useCached<Row[]>(`antiguedad-adeudo|${ids.join(',')}`, async () => {
+    const today = todayMx(); const out: Row[] = [];
+    for (const co of ids) {
+      const subs = await supabase.from('subscriptions').select('student_id').eq('company_id', co).is('cancelled_at', null).not('student_id', 'is', null);
+      const sids = [...new Set((subs.data ?? []).map(x => x.student_id as string))];
+      const r = await computeOwed({ company: co, studentIds: sids });
+      for (const i of r.items) if (!i.future && i.month) out.push({ company: co, student: i.studentId, age: Math.max(0, (new Date(`${today}T12:00:00Z`).getTime() - new Date(`${i.month.slice(0, 7)}-01T12:00:00Z`).getTime()) / DAY), amount: i.amount });
+      const b = await supabase.from('sale_balances').select('student_id,sold_on,balance_cents').eq('company_id', co).gt('balance_cents', 0);
+      for (const x of (b.data ?? []) as { student_id: string | null; sold_on: string; balance_cents: number }[])
+        out.push({ company: co, student: x.student_id ?? '', age: x.sold_on ? Math.max(0, (new Date(`${today}T12:00:00Z`).getTime() - new Date(`${x.sold_on}T12:00:00Z`).getTime()) / DAY) : 0, amount: Number(x.balance_cents) });
+    }
+    return out;
+  });
+  if (err) return <p className="rounded bg-red-50 p-2 text-sm text-red-700">{err}</p>;
+  if (!rows) return <div className="rounded-2xl bg-white p-4 text-sm text-slate-400 shadow-sm">Calculando antigüedad del adeudo…</div>;
+  const B: [string, number, number, string][] = [['0 a 30 días', 0, 31, 'text-green-700'], ['31 a 60 días', 31, 61, 'text-amber-700'], ['61 a 90 días', 61, 91, 'text-orange-700'], ['Más de 90 días', 91, 1e9, 'text-red-700']];
+  const total = rows.reduce((a, r) => a + r.amount, 0);
+  const per = (list: Row[]) => B.map(([, a, b]) => list.filter(r => r.age >= a && r.age < b));
+  return (
+    <div className="rounded-2xl bg-white p-4 shadow-sm">
+      <h4 className="mb-3 text-sm font-semibold">Antigüedad del adeudo · hoy</h4>
+      <div className="grid gap-3 sm:grid-cols-4">{per(rows).map((list, k) => <div key={k} className="rounded-xl border p-3"><p className="text-xs text-slate-500">{B[k][0]}</p>
+        <p className={`text-xl font-semibold ${B[k][3]}`}>{money(list.reduce((a, r) => a + r.amount, 0))}</p>
+        <p className="text-xs text-slate-500">{new Set(list.map(r => r.student)).size} alumnas · {pct(list.reduce((a, r) => a + r.amount, 0), total)}</p></div>)}</div>
+      {ids.length > 1 && <table className="mt-3 w-full text-sm"><tbody>{ids.map(co => { const l = per(rows.filter(r => r.company === co)); return <tr key={co} className="border-t"><td className="py-1 text-xs">{names[co]}</td>
+        {l.map((x, k) => <td key={k} className={`py-1 text-right text-xs ${B[k][3]}`}>{money(x.reduce((a, r) => a + r.amount, 0))}</td>)}</tr>; })}</tbody></table>}
+      <p className="mt-2 text-xs text-slate-500">Total por cobrar {money(total)}: mensualidades vencidas sin pagar (contadas desde el día 1 del mes que deben) y saldos pendientes de recibos (desde el día de la venta). Lo de más de 90 días es lo más difícil de recuperar. El detalle por alumna está en Caja → Adeudos.</p>
     </div>
   );
 }
